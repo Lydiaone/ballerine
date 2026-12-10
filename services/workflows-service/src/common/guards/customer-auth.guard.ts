@@ -11,16 +11,14 @@ export class CustomerAuthGuard implements CanActivate {
     const user = req.user as unknown as AuthenticatedEntity;
 
     if (user?.type !== 'customer') {
+      // Neither the headers nor the body are logged: the headers hold the API key that was
+      // tried, and the body may hold a person's identity data.
       this.logger.error('Unauthorized request', {
-        user,
+        userType: user?.type,
         ip: req.ip,
         userAgent: req.headers['user-agent'],
-        url: req.url,
+        path: req.path,
         method: req.method,
-        body: req.body,
-        headers: req.headers,
-        query: req.query,
-        params: req.params,
       });
 
       throw new UnauthorizedException('Unauthorized');

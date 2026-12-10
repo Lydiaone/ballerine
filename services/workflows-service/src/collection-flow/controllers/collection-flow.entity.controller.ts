@@ -1,3 +1,4 @@
+import { UseKybCollectionFlowGuard } from '@/collection-flow/kyb-collection-flow.guard';
 import { TokenScope, type ITokenScope } from '@/common/decorators/token-scope.decorator';
 import { Body, Controller, Delete, Param, Post, Put } from '@nestjs/common';
 import { ApiExcludeController } from '@nestjs/swagger';
@@ -8,6 +9,7 @@ import { UpdateEntityInputDto } from '../dto/update-entity-input.dto';
 
 @UseWorkflowAuthGuard()
 @ApiExcludeController()
+@UseKybCollectionFlowGuard()
 @Controller('collection-flow/entity')
 export class CollectionFlowEntityController {
   constructor(private readonly collectionFlowEntityService: CollectionFlowEntityService) {}

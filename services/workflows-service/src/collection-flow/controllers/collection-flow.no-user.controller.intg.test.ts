@@ -66,6 +66,9 @@ describe('CollectionFlowSignupController', () => {
   let customer: Customer;
 
   beforeAll(async () => {
+    // These endpoints are off by default (see kyb-collection-flow.guard.ts).
+    process.env.KYB_COLLECTION_FLOW_ENABLED = 'true';
+
     const module: TestingModule = await Test.createTestingModule({
       controllers: [CollectionFlowNoUserController],
       providers: [

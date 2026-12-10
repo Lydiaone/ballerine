@@ -171,12 +171,15 @@ export class DocumentService {
       businessId,
       endUserId,
       version,
+      workflowRuntimeDataId,
     }: {
       category: string;
       type: string;
       businessId?: string;
       endUserId?: string;
       version: number;
+      /** Limits the check to one case; without it, to everything the entity ever provided. */
+      workflowRuntimeDataId?: string;
     },
     projectIds: TProjectId[],
     transaction?: PrismaTransactionClient,
@@ -200,6 +203,7 @@ export class DocumentService {
           businessId,
           endUserId,
           version,
+          ...(workflowRuntimeDataId ? { workflowRuntimeDataId } : {}),
         },
       },
       transaction,

@@ -1,0 +1,42 @@
+# Builds the backend from the source in this directory.
+#
+# The dependencies are taken from Ballerine's last published image instead of `npm install`:
+# this service has no lockfile, upstream is archived, and a fresh install would resolve to
+# whatever versions exist on the day of the build. The image is pinned by digest, and the build
+# stops if its package.json lists other dependencies than this one, since a dependency change
+# here would otherwise be ignored without notice.
+#
+# Keep a copy of the pinned image in a registry of our own before relying on this in production.
+ARG DEPENDENCIES_IMAGE=ghcr.io/ballerine-io/workflows-service@sha256:87da97a80b1797034e29ca23e0edfe1f11934e18f809fdf2c1512b4e667e7a01
+
+FROM ${DEPENDENCIES_IMAGE}
+
+WORKDIR /app
+
+COPY package.json /tmp/package.json
+RUN node -e " \
+  const sections = ['dependencies', 'devDependencies']; \
+  const read = path => JSON.stringify(sections.map(section => require(path)[section])); \
+  if (read('/tmp/package.json') !== read('/app/package.json')) { \
+    console.error('package.json lists other dependencies than the pinned image holds.'); \
+    process.exit(1); \
+  }"
+
+# Nothing of the image's own build stays: source, scripts, schema and compiled output are ours.
+RUN rm -rf dist src scripts prisma
+
+COPY package.json tsconfig.json tsconfig.build.json ./
+COPY prisma ./prisma
+COPY scripts ./scripts
+COPY src ./src
+
+ARG RELEASE=source
+ENV RELEASE=${RELEASE}
+ARG SHORT_SHA=local
+ENV SHORT_SHA=${SHORT_SHA}
+
+RUN npm run prisma:generate && npm run build
+
+EXPOSE 3000
+
+CMD [ "dumb-init", "npm", "run", "prod" ]

@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import dayjs from 'dayjs';
 
@@ -37,7 +37,9 @@ export class CustomerService {
 
     if (!demoDetails.expiresAt) {
       const expiresAt = dayjs().add(env.DEFAULT_DEMO_DURATION_DAYS, 'days').unix();
-      await this.updateById(customerId, { data: { config: { ...config, expiresAt } } });
+      await this.updateById(customerId, {
+        data: { config: { ...config, expiresAt } },
+      });
 
       demoDetails.seenWelcomeModal = false;
       demoDetails.expiresAt = expiresAt;
@@ -49,7 +51,35 @@ export class CustomerService {
   async create(args: Parameters<CustomerRepository['create']>[0]) {
     // @ts-expect-error - prismaService json not updated
     const authValue = args.data?.authenticationConfiguration?.authValue;
-    const { hashedKey, validUntil } = await generateHashedKey({ key: authValue });
+    // An API key given by the caller is kept; replacing it with a generated one would leave the
+    // customer with a key nobody knows. Only a new key is taken from the caller, never a link to
+    // keys that already exist. Without one, a key is generated.
+    const suppliedKey = (args.data.apiKeys as { create?: unknown } | undefined)?.create as
+      | { hashedKey?: unknown; validUntil?: unknown }
+      | undefined;
+    // An expiry arrives as a date, or as a text when it comes from a request body.
+    const suppliedValidUntil =
+      suppliedKey?.validUntil === undefined || suppliedKey.validUntil === null
+        ? undefined
+        : new Date(suppliedKey.validUntil as string | Date);
+
+    // Dropping an expiry that cannot be read would leave a key that never expires.
+    if (suppliedValidUntil && Number.isNaN(suppliedValidUntil.getTime())) {
+      throw new BadRequestException('The expiry of the API key is not a date.');
+    }
+
+    const apiKeys = {
+      create:
+        typeof suppliedKey?.hashedKey === 'string' && suppliedKey.hashedKey
+          ? {
+              hashedKey: suppliedKey.hashedKey,
+              ...(suppliedValidUntil && { validUntil: suppliedValidUntil }),
+            }
+          : await generateHashedKey({ key: authValue }).then(({ hashedKey, validUntil }) => ({
+              hashedKey,
+              validUntil,
+            })),
+    };
 
     return await this.prismaService.$transaction(async transaction => {
       const customer = await this.repository.create(
@@ -57,12 +87,7 @@ export class CustomerService {
           ...args,
           data: {
             ...args.data,
-            apiKeys: {
-              create: {
-                hashedKey,
-                validUntil,
-              },
-            },
+            apiKeys,
           },
         },
         transaction,

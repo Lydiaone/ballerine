@@ -27,6 +27,7 @@ import { CollectionFlowDocumentModel } from '../models/collection-flow-document.
 import { ReuploadDocumentDtoSchema } from '../dto/re-upload-document.dto';
 import { SchemaObject } from '@nestjs/swagger/dist/interfaces/open-api-spec.interface';
 import { ReuploadDocumentDto } from '../dto/reupload-document.dto';
+import { UseKybCollectionFlowGuard } from '../kyb-collection-flow.guard';
 
 const fileParsePipe = new ParseFilePipeBuilder()
   .addMaxSizeValidator({ maxSize: FILE_MAX_SIZE_IN_BYTE })
@@ -86,7 +87,11 @@ export class CollectionFlowDocumentsController {
     @TokenScope() tokenScope: ITokenScope,
     @Param('documentId') documentId: string,
   ) {
-    return this.collectionFlowDocumentsService.getDocumentById(documentId, [tokenScope.projectId]);
+    return this.collectionFlowDocumentsService.getDocumentById(
+      documentId,
+      tokenScope.workflowRuntimeDataId,
+      tokenScope.projectId,
+    );
   }
 
   @ApiConsumes('multipart/form-data')
@@ -128,6 +133,7 @@ export class CollectionFlowDocumentsController {
       data: data,
       file,
       workflowId: tokenScope.workflowRuntimeDataId,
+      endUserId: tokenScope.endUserId,
       projectId: tokenScope.projectId,
     });
   }
@@ -188,14 +194,21 @@ export class CollectionFlowDocumentsController {
       'Deleting document with id is not allowed. Document version is not the latest version.',
   })
   @ApiResponse({ status: 500, description: 'Internal server error' })
+  // The verification page never deletes: a person's evidence stays in their case.
+  @UseKybCollectionFlowGuard()
   @Delete(':documentId')
   async deleteDocument(
     @TokenScope() tokenScope: ITokenScope,
     @Param('documentId') documentId: string,
   ) {
-    return this.collectionFlowDocumentsService.deleteDocument(documentId, tokenScope.projectId);
+    return this.collectionFlowDocumentsService.deleteDocument(
+      documentId,
+      tokenScope.workflowRuntimeDataId,
+      tokenScope.projectId,
+    );
   }
 
+  @UseKybCollectionFlowGuard()
   @Delete(':documentId/files')
   async deleteDocumentFiles(
     @TokenScope() tokenScope: ITokenScope,
@@ -203,6 +216,7 @@ export class CollectionFlowDocumentsController {
   ) {
     return this.collectionFlowDocumentsService.deleteDocumentFiles(
       documentId,
+      tokenScope.workflowRuntimeDataId,
       tokenScope.projectId,
     );
   }

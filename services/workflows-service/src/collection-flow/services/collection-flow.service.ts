@@ -43,8 +43,32 @@ export class CollectionFlowService {
     return this.customerService.getByProjectId(projectId);
   }
 
-  async getUser(endUserId: string, projectId: TProjectId): Promise<EndUser> {
-    return await this.endUserService.getById(endUserId, {}, [projectId]);
+  // What the person entered about themselves. Screening results, monitoring and the approval
+  // state stay with the reviewer: showing them to the person screened would tip them off.
+  async getUser(endUserId: string, projectId: TProjectId) {
+    return await this.endUserService.getById(
+      endUserId,
+      {
+        select: {
+          id: true,
+          isContactPerson: true,
+          firstName: true,
+          lastName: true,
+          email: true,
+          phone: true,
+          country: true,
+          dateOfBirth: true,
+          avatarUrl: true,
+          nationalId: true,
+          gender: true,
+          nationality: true,
+          passportNumber: true,
+          address: true,
+          additionalInfo: true,
+        },
+      },
+      [projectId],
+    );
   }
 
   async getFlowConfiguration(
@@ -115,7 +139,9 @@ export class CollectionFlowService {
       projectIds,
     );
 
-    this.logger.log('Active workflow', { workflowId: workflowData ? workflowData.id : null });
+    this.logger.log('Active workflow', {
+      workflowId: workflowData ? workflowData.id : null,
+    });
 
     return workflowData ? workflowData : null;
   }
@@ -137,7 +163,9 @@ export class CollectionFlowService {
   async syncWorkflow(payload: UpdateFlowDto, tokenScope: ITokenScope) {
     if (payload.data.endUser && tokenScope.endUserId) {
       const { ballerineEntityId: _, ...endUserData } = payload.data.endUser;
-      await this.endUserService.updateById(tokenScope.endUserId, { data: endUserData });
+      await this.endUserService.updateById(tokenScope.endUserId, {
+        data: endUserData,
+      });
     }
 
     if (payload.data.ballerineEntityId && payload.data.business) {

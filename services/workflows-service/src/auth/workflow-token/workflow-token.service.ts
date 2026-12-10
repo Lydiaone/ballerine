@@ -9,6 +9,8 @@ import { buildCollectionFlowState, getOrderedSteps } from '@ballerine/common';
 import { env } from '@/env';
 import { WORKFLOW_FINAL_STATES } from '@/workflow/consts';
 import { Prisma, UiDefinitionContext } from '@prisma/client';
+import { isRecordNotFoundError } from '@/prisma/prisma.util';
+import { isKybCollectionFlowEnabled } from '@/collection-flow/kyb-collection-flow.guard';
 
 @Injectable()
 export class WorkflowTokenService {
@@ -43,11 +45,18 @@ export class WorkflowTokenService {
 
       let collectionFlow;
       const [uiDefinition, customer] = await Promise.all([
-        this.uiDefinitionService.getByWorkflowDefinitionId(
-          workflowDefinitionId,
-          UiDefinitionContext.collection_flow,
-          [projectId],
-        ),
+        this.uiDefinitionService
+          .getByWorkflowDefinitionId(workflowDefinitionId, UiDefinitionContext.collection_flow, [
+            projectId,
+          ])
+          .catch((error: unknown) => {
+            // A workflow without collection-flow screens, such as KYC through the hosted page,
+            // has no UI definition. The token is already stored at this point: failing here
+            // would leave it behind without ever returning it.
+            if (isRecordNotFoundError(error)) return null;
+
+            throw error;
+          }),
         this.customerService.getByProjectId(projectId),
       ]);
 
@@ -89,7 +98,10 @@ export class WorkflowTokenService {
               collectionFlow,
               metadata: {
                 ...(context.metadata ?? {}),
-                token: workflowToken.token,
+                // The KYB collection flow reads its token from the case. Elsewhere the token
+                // stays out of it: the case's context is shown to reviewers and sent in
+                // webhooks, and the token alone gives access to the case.
+                ...(isKybCollectionFlowEnabled() ? { token: workflowToken.token } : {}),
                 collectionFlowUrl: env.COLLECTION_FLOW_URL,
                 webUiSDKUrl: env.WEB_UI_SDK_URL,
               },

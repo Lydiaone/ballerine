@@ -74,4 +74,14 @@ describe('verifySignature', () => {
       expect(isVerified).toBe(false);
     });
   });
+
+  test('A valid signature followed by anything else is refused', () => {
+    const payload = { foo: 'bar' };
+    const signature = '3f3ab3986b656abb17af3eb1443ed6c08ef8fff9fea83915909d1b421aec89be';
+
+    expect(verifySignature({ signature, payload, key: 'secret' })).toBe(true);
+    expect(verifySignature({ signature: `${signature}zz`, payload, key: 'secret' })).toBe(false);
+    expect(verifySignature({ signature: `${signature} `, payload, key: 'secret' })).toBe(false);
+    expect(verifySignature({ signature: `${signature}00`, payload, key: 'secret' })).toBe(false);
+  });
 });

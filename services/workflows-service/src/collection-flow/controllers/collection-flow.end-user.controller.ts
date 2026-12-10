@@ -1,3 +1,4 @@
+import { UseKybCollectionFlowGuard } from '@/collection-flow/kyb-collection-flow.guard';
 import { CollectionFlowService } from '@/collection-flow/services/collection-flow.service';
 import {
   TokenScope,
@@ -13,6 +14,7 @@ import { UseWorkflowAuthGuard } from '@/common/guards/workflow-guard/workflow-au
 
 @UseWorkflowAuthGuard()
 @swagger.ApiExcludeController()
+@UseKybCollectionFlowGuard()
 @Controller('collection-flow/end-user')
 export class CollectionFlowEndUserController {
   constructor(

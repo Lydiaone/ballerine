@@ -1,3 +1,4 @@
+import { UseKybCollectionFlowGuard } from '@/collection-flow/kyb-collection-flow.guard';
 import { BusinessService } from '@/business/business.service';
 import { Controller, Get, Query } from '@nestjs/common';
 import { GetBusinessInformationDto } from '../dto/get-business-information-input.dto';
@@ -6,6 +7,7 @@ import { UseWorkflowAuthGuard } from '@/common/guards/workflow-guard/workflow-au
 
 @UseWorkflowAuthGuard()
 @ApiExcludeController()
+@UseKybCollectionFlowGuard()
 @Controller('collection-flow/business')
 export class CollectionFlowBusinessController {
   constructor(protected readonly businessService: BusinessService) {}

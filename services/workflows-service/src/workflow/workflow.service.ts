@@ -128,6 +128,7 @@ import { formatIndividualVerification } from '@/common/utils/idv';
 import { AssessmentsService } from '@/assessments/assessments.service';
 import { KycService } from '@/kyc/kyc.service';
 import z from 'zod';
+import { isKybCollectionFlowEnabled } from '@/collection-flow/kyb-collection-flow.guard';
 
 type TEntityId = string;
 
@@ -1795,7 +1796,8 @@ export class WorkflowService {
                   collectionFlow,
                   metadata: {
                     ...(workflowRuntimeData.context.metadata ?? {}),
-                    token: workflowToken?.token,
+                    // Only the KYB flow reads the token from here; see WorkflowTokenService.
+                    ...(isKybCollectionFlowEnabled() && { token: workflowToken?.token }),
                     collectionFlowUrl: env.COLLECTION_FLOW_URL,
                     webUiSDKUrl: env.WEB_UI_SDK_URL,
                     endUserId,

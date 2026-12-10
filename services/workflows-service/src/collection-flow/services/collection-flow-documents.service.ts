@@ -2,12 +2,20 @@ import { DocumentRepository } from '@/document/document.repository';
 import { DocumentService } from '@/document/document.service';
 import { TProjectId } from '@/types';
 import {
+  BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
   InternalServerErrorException,
   NotFoundException,
 } from '@nestjs/common';
-import { DocumentDecision, DocumentStatus, Prisma } from '@prisma/client';
+import {
+  DocumentDecision,
+  DocumentStatus,
+  Prisma,
+  WorkflowRuntimeData,
+  WorkflowRuntimeDataStatus,
+} from '@prisma/client';
 import { CreateDocumentDto } from '../dto/create-document.dto';
 import {
   beginTransactionIfNotExistCurry,
@@ -18,10 +26,23 @@ import { CollectionFlowDocumentModel } from '../models/collection-flow-document.
 import { CollectionFlowFileModel } from '../models/collection-flow-file.model';
 import { validate } from 'class-validator';
 import { AppLoggerService } from '@/common/app-logger/app-logger.service';
-import { isObject } from '@ballerine/common';
+import { isObject, StateTag } from '@ballerine/common';
 import { DocumentFileRepository } from '@/document-file/document-file.repository';
 import { CreateDocumentFileSchema } from '@/document-file/dtos/document-file.dto';
 import { Static } from '@sinclair/typebox';
+import {
+  getDecidedFileIds,
+  mergeSubmittedDocuments,
+  toSubmittedDocuments,
+} from '../submitted-documents';
+import { isKybCollectionFlowEnabled } from '../kyb-collection-flow.guard';
+
+// Uploads, not the documents a case lists: each photo is an upload, and so is each retake a
+// reviewer asked for. Enough for a verification and a few rounds of retakes.
+const MAX_CASE_UPLOADS = 30;
+
+/** What the rules below need to know about a case. */
+type TCase = Pick<WorkflowRuntimeData, 'status' | 'tags' | 'context'>;
 
 @Injectable()
 export class CollectionFlowDocumentsService {
@@ -51,24 +72,120 @@ export class CollectionFlowDocumentsService {
     );
   }
 
-  async getDocumentById(documentId: string, projectIds: TProjectId[]) {
-    const document = await this.documentRepository.findByIdWithFiles(documentId, projectIds);
+  /**
+   * A document of the given case. An end user's token gives access to one case, while a project
+   * is shared by all end users of a customer: a lookup by project alone would hand one person's
+   * documents to another. A document of another case is reported as not found.
+   */
+  private async findCaseDocument(
+    documentId: string,
+    workflowId: string,
+    projectId: TProjectId,
+    transaction?: Prisma.TransactionClient,
+  ) {
+    const document = await this.documentRepository.findByIdWithFiles(
+      documentId,
+      [projectId],
+      {} as Prisma.DocumentFindFirstArgs,
+      transaction ?? this.prismaService,
+    );
 
-    if (!document) {
+    if (!document || !workflowId || document.workflowRuntimeDataId !== workflowId) {
       throw new NotFoundException(`Document with id ${documentId} not found`);
     }
 
-    return this.serializeDocumentWithFiles(document);
+    return document;
+  }
+
+  async getDocumentById(documentId: string, workflowId: string, projectId: TProjectId) {
+    return this.serializeDocumentWithFiles(
+      await this.findCaseDocument(documentId, workflowId, projectId),
+    );
+  }
+
+  /**
+   * Outside the KYB flow a case that is closed or decided takes no more changes from the end
+   * user: what a decision was made on stays as it was. (The KYB flow closes a case while it waits
+   * for new documents, so there the case stays open to them.)
+   */
+  private assertOpenToEndUser({ status, tags }: Pick<TCase, 'status' | 'tags'>) {
+    if (isKybCollectionFlowEnabled()) return;
+
+    const isDecided =
+      Array.isArray(tags) &&
+      tags.some(tag => tag === StateTag.APPROVED || tag === StateTag.REJECTED);
+
+    if (status !== WorkflowRuntimeDataStatus.active || isDecided) {
+      throw new ConflictException('This case is closed and can no longer be changed.');
+    }
+  }
+
+  /** The case an end user's request is about, if it still takes changes from them. */
+  private async getCase(workflowId: string, projectId: TProjectId) {
+    const workflow = await this.prismaService.workflowRuntimeData.findFirst({
+      where: { id: workflowId, projectId },
+      select: { endUserId: true, businessId: true, status: true, tags: true, context: true },
+    });
+
+    if (!workflow) {
+      throw new NotFoundException('Case not found');
+    }
+
+    this.assertOpenToEndUser(workflow);
+
+    return workflow;
+  }
+
+  /**
+   * Turns the context an end user sends into the documents of their case: the ones they uploaded
+   * (see toSubmittedDocuments) put in place of their earlier entries (see
+   * mergeSubmittedDocuments). The result is the whole list, to be stored as it is.
+   *
+   * The caller holds the lock on the case from reading it until the list is stored, in one
+   * transaction. Otherwise a decision a reviewer makes in between would be overwritten by a list
+   * worked out before it.
+   */
+  async toSubmittedDocumentsContext(
+    context: unknown,
+    lockedCase: TCase & { id: string },
+    projectId: TProjectId,
+    transaction: Prisma.TransactionClient,
+  ) {
+    this.assertOpenToEndUser(lockedCase);
+
+    const documents = await this.documentRepository.findManyWithFiles(
+      [projectId],
+      { where: { workflowRuntimeDataId: lockedCase.id } },
+      transaction,
+    );
+    const caseFileIds = new Set(
+      documents.flatMap(document =>
+        (document as unknown as { files: Array<{ fileId: string }> }).files.map(
+          file => file.fileId,
+        ),
+      ),
+    );
+    const submitted = toSubmittedDocuments(context, caseFileIds);
+
+    return {
+      documents: mergeSubmittedDocuments(
+        (lockedCase.context as { documents?: unknown } | null)?.documents,
+        submitted.documents,
+      ),
+    };
   }
 
   async createDocument({
     data,
     file,
     workflowId,
+    endUserId,
     projectId,
   }: {
     data: CreateDocumentDto;
     workflowId: string;
+    /** The end user of the token, when it has one. */
+    endUserId?: string | null;
     file: Express.Multer.File;
     projectId: TProjectId;
   }) {
@@ -77,7 +194,37 @@ export class CollectionFlowDocumentsService {
       options: defaultPrismaTransactionOptions,
     });
 
+    // The document belongs to the case's own end user or business, whatever the request names.
+    const owner = await this.getCase(workflowId, projectId);
+
+    if (
+      !isKybCollectionFlowEnabled() &&
+      (await this.prismaService.document.count({
+        where: { workflowRuntimeDataId: workflowId, projectId },
+      })) >= MAX_CASE_UPLOADS
+    ) {
+      throw new BadRequestException('This case cannot hold more documents.');
+    }
+    const isForCaseBusiness = Boolean(data.businessId) && data.businessId === owner.businessId;
+    const isForCaseEndUser =
+      Boolean(data.endUserId) &&
+      (data.endUserId === (endUserId ?? owner.endUserId) ||
+        // A person of the case's business, such as a director.
+        (Boolean(owner.businessId) &&
+          (await this.prismaService.endUsersOnBusinesses.count({
+            where: {
+              businessId: owner.businessId as string,
+              endUserId: data.endUserId,
+            },
+          })) > 0));
+
+    if (!isForCaseEndUser && !isForCaseBusiness) {
+      throw new ForbiddenException('A document can only be added for the case it belongs to.');
+    }
+
     return beginTransactionIfNotExist(async transaction => {
+      // One document of a category and type per case: a person verified a second time uploads
+      // the same kinds of document again.
       const isDocumentUnique = await this.documentService.checkDocumentUniqueness(
         {
           category: data.category,
@@ -85,6 +232,7 @@ export class CollectionFlowDocumentsService {
           businessId: data.businessId,
           endUserId: data.endUserId,
           version: 1,
+          workflowRuntimeDataId: workflowId,
         },
         [projectId],
         transaction,
@@ -163,10 +311,26 @@ export class CollectionFlowDocumentsService {
     });
 
     return beginTransactionIfNotExist(async transaction => {
-      const document = await this.documentService.getDocumentById(documentId, projectId);
+      const document = await this.findCaseDocument(documentId, workflowId, projectId);
 
-      if (!document) {
-        throw new NotFoundException(`Document with id ${documentId} not found`);
+      if (!isKybCollectionFlowEnabled()) {
+        // A photo a reviewer approved or rejected stays the photo they saw.
+        const workflow = await this.getCase(workflowId, projectId);
+        const decidedFileIds = getDecidedFileIds(
+          (workflow.context as { documents?: unknown } | null)?.documents,
+        );
+        const isDecided =
+          document.decision === DocumentDecision.approved ||
+          document.decision === DocumentDecision.rejected ||
+          (document as unknown as { files: Array<{ fileId: string }> }).files.some(file =>
+            decidedFileIds.has(file.fileId),
+          );
+
+        if (isDecided) {
+          throw new ConflictException(
+            `The document ${documentId} has been reviewed and can no longer be changed.`,
+          );
+        }
       }
 
       const latestDocument = await this.getLatestDocumentVersion(
@@ -175,6 +339,7 @@ export class CollectionFlowDocumentsService {
           category: document.category,
           endUserId: document.endUserId!,
           businessId: document.businessId!,
+          workflowRuntimeDataId: workflowId,
         },
         projectId,
         transaction,
@@ -224,7 +389,7 @@ export class CollectionFlowDocumentsService {
 
         return serializedDocument;
       } else {
-        await this.deleteDocumentFiles(documentId, projectId, transaction);
+        await this.deleteDocumentFiles(documentId, workflowId, projectId, transaction);
 
         await this.documentService.createDocumentFile(
           documentId,
@@ -273,11 +438,13 @@ export class CollectionFlowDocumentsService {
       category,
       endUserId,
       businessId,
+      workflowRuntimeDataId,
     }: {
       type: string;
       category: string;
       endUserId: string;
       businessId: string;
+      workflowRuntimeDataId: string;
     },
     projectId: TProjectId,
     transaction: Prisma.TransactionClient,
@@ -297,6 +464,7 @@ export class CollectionFlowDocumentsService {
             category,
             businessId,
             endUserId,
+            workflowRuntimeDataId,
           },
         },
         transaction,
@@ -377,14 +545,11 @@ export class CollectionFlowDocumentsService {
 
   async deleteDocument(
     documentId: string,
+    workflowId: string,
     projectId: TProjectId,
     transaction?: Prisma.TransactionClient,
   ) {
-    const document = await this.documentService.getDocumentById(documentId, projectId);
-
-    if (!document) {
-      throw new NotFoundException(`Document with id ${documentId} not found`);
-    }
+    const document = await this.findCaseDocument(documentId, workflowId, projectId, transaction);
 
     const beginTransactionIfNotExist = beginTransactionIfNotExistCurry({
       prismaService: this.prismaService,
@@ -399,6 +564,7 @@ export class CollectionFlowDocumentsService {
           category: document.category,
           endUserId: document.endUserId!,
           businessId: document.businessId!,
+          workflowRuntimeDataId: workflowId,
         },
         projectId,
         transaction,
@@ -417,20 +583,18 @@ export class CollectionFlowDocumentsService {
         transaction,
       );
 
-      return document;
+      // Without the files: the full form of a document carries links to download them.
+      return this.serializeDocument(document);
     });
   }
 
   async deleteDocumentFiles(
     documentId: string,
+    workflowId: string,
     projectId: TProjectId,
     transaction?: Prisma.TransactionClient,
   ) {
-    const document = await this.documentService.getDocumentById(documentId, projectId);
-
-    if (!document) {
-      throw new NotFoundException(`Document with id ${documentId} not found`);
-    }
+    await this.findCaseDocument(documentId, workflowId, projectId, transaction);
 
     const beginTransactionIfNotExist = beginTransactionIfNotExistCurry({
       prismaService: this.prismaService,

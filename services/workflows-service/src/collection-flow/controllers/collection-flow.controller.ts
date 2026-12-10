@@ -25,10 +25,17 @@ import {
 } from '@ballerine/common';
 import { ARRAY_MERGE_OPTION, BUILT_IN_EVENT } from '@ballerine/workflow-core';
 import * as common from '@nestjs/common';
+import {
+  isKybCollectionFlowEnabled,
+  UseKybCollectionFlowGuard,
+} from '@/collection-flow/kyb-collection-flow.guard';
+import { CollectionFlowDocumentsService } from '@/collection-flow/services/collection-flow-documents.service';
 import { ApiExcludeController } from '@nestjs/swagger';
 import { CollectionFlowMissingException } from '../exceptions/collection-flow-missing.exception';
 import { CollectionFlowStateService } from '../services/collection-flow-state.service';
 import { PrismaService } from '@/prisma/prisma.service';
+import { defaultPrismaTransactionOptions } from '@/prisma/prisma.util';
+import { WorkflowRuntimeDataRepository } from '@/workflow/workflow-runtime-data.repository';
 
 @UseWorkflowAuthGuard()
 @ApiExcludeController()
@@ -42,8 +49,11 @@ export class CollectionFlowController {
     protected readonly endUserService: EndUserService,
     protected readonly collectionFlowStateService: CollectionFlowStateService,
     protected readonly prismaService: PrismaService,
+    protected readonly collectionFlowDocumentsService: CollectionFlowDocumentsService,
+    protected readonly workflowRuntimeDataRepository: WorkflowRuntimeDataRepository,
   ) {}
 
+  @UseKybCollectionFlowGuard()
   @common.Get('/customer')
   async getCustomer(@TokenScope() tokenScope: ITokenScope) {
     return this.collectionFlowService.getCustomerDetails(tokenScope.projectId);
@@ -54,6 +64,7 @@ export class CollectionFlowController {
     return this.collectionFlowService.getUser(tokenScope.endUserId, tokenScope.projectId);
   }
 
+  @UseKybCollectionFlowGuard()
   @common.Get('/active-flow')
   async getActiveFlow(@TokenScope() tokenScope: ITokenScope) {
     const activeWorkflow = await this.collectionFlowService.getActiveFlow(
@@ -82,11 +93,13 @@ export class CollectionFlowController {
     }
   }
 
+  @UseKybCollectionFlowGuard()
   @common.Get('/context')
   async getContext(@TokenScope() tokenScope: ITokenScope) {
     return this.collectionFlowService.getCollectionFlowContext(tokenScope);
   }
 
+  @UseKybCollectionFlowGuard()
   @common.Get('/configuration/:language')
   async getFlowConfiguration(
     @TokenScope() tokenScope: ITokenScope,
@@ -111,6 +124,7 @@ export class CollectionFlowController {
     );
   }
 
+  @UseKybCollectionFlowGuard()
   @common.Put('/language')
   async updateFlowLanguage(
     @common.Body() { language }: UpdateFlowLanguageDto,
@@ -119,6 +133,7 @@ export class CollectionFlowController {
     return await this.collectionFlowService.updateWorkflowRuntimeLanguage(language, tokenScope);
   }
 
+  @UseKybCollectionFlowGuard()
   @common.Put('/sync')
   async syncWorkflow(@common.Body() payload: UpdateFlowDto, @TokenScope() tokenScope: ITokenScope) {
     return await this.collectionFlowService.syncWorkflow(payload, tokenScope);
@@ -129,20 +144,56 @@ export class CollectionFlowController {
     @common.Body() { context }: UpdateContextInputDto,
     @TokenScope() tokenScope: ITokenScope,
   ) {
-    return await this.workflowService.event(
-      {
-        id: tokenScope.workflowRuntimeDataId,
-        name: BUILT_IN_EVENT.DEEP_MERGE_CONTEXT,
-        payload: {
-          newContext: context,
-          arrayMergeOption: ARRAY_MERGE_OPTION.BY_ID,
+    if (isKybCollectionFlowEnabled()) {
+      return await this.workflowService.event(
+        {
+          id: tokenScope.workflowRuntimeDataId,
+          name: BUILT_IN_EVENT.DEEP_MERGE_CONTEXT,
+          payload: {
+            newContext: context,
+            arrayMergeOption: ARRAY_MERGE_OPTION.BY_ID,
+          },
         },
-      },
-      [tokenScope.projectId],
-      tokenScope.projectId,
-    );
+        [tokenScope.projectId],
+        tokenScope.projectId,
+      );
+    }
+
+    // Whatever an end user sends here ends up in the case a reviewer and the workflow's rules
+    // read. Outside the KYB flow it is limited to the documents the user uploaded, and the case's
+    // list of documents is stored as worked out here, not merged field by field. The case stays
+    // locked from reading its documents until the new list is stored.
+    return await this.prismaService.$transaction(async transaction => {
+      const lockedCase = await this.workflowRuntimeDataRepository.findByIdAndLock(
+        tokenScope.workflowRuntimeDataId,
+        {},
+        [tokenScope.projectId],
+        transaction,
+      );
+      const newContext = await this.collectionFlowDocumentsService.toSubmittedDocumentsContext(
+        context,
+        lockedCase,
+        tokenScope.projectId,
+        transaction,
+      );
+
+      return await this.workflowService.event(
+        {
+          id: tokenScope.workflowRuntimeDataId,
+          name: BUILT_IN_EVENT.DEEP_MERGE_CONTEXT,
+          payload: {
+            newContext,
+            arrayMergeOption: ARRAY_MERGE_OPTION.REPLACE,
+          },
+        },
+        [tokenScope.projectId],
+        tokenScope.projectId,
+        transaction,
+      );
+    }, defaultPrismaTransactionOptions);
   }
 
+  @UseKybCollectionFlowGuard()
   @common.Post('/send-event')
   async finishFlow(@TokenScope() tokenScope: ITokenScope, @common.Body() body: FinishFlowDto) {
     return await this.workflowService.event(
@@ -155,6 +206,7 @@ export class CollectionFlowController {
     );
   }
 
+  @UseKybCollectionFlowGuard()
   @common.Post('/final-submission')
   async finalSubmission(@TokenScope() tokenScope: ITokenScope, @common.Body() body: FinishFlowDto) {
     try {
@@ -245,6 +297,7 @@ export class CollectionFlowController {
     }
   }
 
+  @UseKybCollectionFlowGuard()
   @common.Post('resubmit')
   async resubmitFlow(@TokenScope() tokenScope: ITokenScope) {
     await this.workflowService.event(

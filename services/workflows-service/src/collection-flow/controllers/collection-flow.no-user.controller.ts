@@ -1,3 +1,4 @@
+import { UseKybCollectionFlowGuard } from '@/collection-flow/kyb-collection-flow.guard';
 import * as common from '@nestjs/common';
 import { ApiExcludeController } from '@nestjs/swagger';
 
@@ -16,6 +17,7 @@ import { FlowConfigurationModel } from '../models/flow-configuration.model';
 
 @UseTokenWithoutEnduserAuthGuard()
 @ApiExcludeController()
+@UseKybCollectionFlowGuard()
 @common.Controller('collection-flow/no-user')
 export class CollectionFlowNoUserController {
   constructor(

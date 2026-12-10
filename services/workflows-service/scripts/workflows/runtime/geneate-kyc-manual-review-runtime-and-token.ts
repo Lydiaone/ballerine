@@ -25,7 +25,7 @@ export const generateKycManualReviewRuntimeAndToken = async (
         workflowId: workflowDefinitionId,
         entity: {
           ballerineEntityId: endUserId,
-          type: 'individuals',
+          type: 'individual',
           data: {
             firstName: 'John',
             lastName: 'Doe',

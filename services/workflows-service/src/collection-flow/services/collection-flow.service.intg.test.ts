@@ -152,6 +152,10 @@ describe('CollectionFlowService', () => {
   let endUser: EndUser;
 
   beforeAll(async () => {
+    // The KYB collection flow, which this suite covers, is off by default
+    // (see kyb-collection-flow.guard.ts).
+    process.env.KYB_COLLECTION_FLOW_ENABLED = 'true';
+
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         ...deps,

@@ -1,0 +1,81 @@
+# Override for running deploy/docker-compose.yml as a local demo. Use it through run.sh.
+# Relative paths resolve against deploy/ (the compose project directory).
+services:
+  ballerine-postgres:
+    ports: !override
+      # Host port 5432 is often taken; the backend reaches Postgres over the compose network.
+      - '127.0.0.1:5436:5432'
+
+  ballerine-workflow-service:
+    # Built from this repo's source, on the dependencies of Ballerine's last published image
+    # (see the Dockerfile).
+    build:
+      context: ../services/workflows-service
+      dockerfile: Dockerfile.source
+    image: lydia-workflows-service:local
+    ports: !override
+      - '127.0.0.1:3000:3000'
+    environment:
+      # Required by the backend but missing from docker-compose.yml.
+      MAGIC_LINK_AUTH_JWT_SECRET: ${MAGIC_LINK_AUTH_JWT_SECRET}
+      # Local-only adapters instead of SendGrid and AWS Secrets Manager.
+      MAIL_ADAPTER: log
+      SECRETS_MANAGER_PROVIDER: in-memory
+      APP_API_URL: http://localhost:3000
+      # The session cookie is HTTPS-only by default, which breaks Back Office login over http.
+      SESSION_SECURE_COOKIE: 'false'
+      # Ballerine's hosted Unified API no longer exists: don't sync to it, and point the
+      # remaining calls at a stub that answers 404, which the backend treats as "no data".
+      SYNC_UNIFIED_API: 'false'
+      UNIFIED_API_URL: http://unified-api-stub
+      # The KYC web app (sdks/web-ui-sdk) runs on this origin.
+      KYC_EXAMPLE_CORS_ORIGIN: http://localhost:5202
+
+  ballerine-case-managment:
+    ports: !override
+      - '127.0.0.1:5137:80'
+
+  ballerine-kyb-app:
+    ports: !override
+      - '127.0.0.1:5201:80'
+
+  ballerine-workflows-dashboard:
+    ports: !override
+      - '127.0.0.1:5200:80'
+
+  unified-api-stub:
+    image: nginx:alpine
+    volumes:
+      - ./local-demo/unified-api-stub.conf:/etc/nginx/conf.d/default.conf:ro
+    restart: on-failure
+
+  # Document reading and face matching (services/verification-service). Built from this repo.
+  verification-service:
+    build:
+      context: ../services/verification-service
+      target: prod
+    image: lydia-verification:local
+    ports:
+      - '127.0.0.1:8000:8000'
+    environment:
+      # Local demo only: the port is bound to this machine. Deployments need a random secret.
+      VERIFICATION_API_TOKEN: local-demo-token
+    # The service keeps nothing on disk and needs no privileges.
+    read_only: true
+    # Uploads over 1 MB pass through /tmp while a request is handled; keep it in memory and small.
+    tmpfs:
+      - /tmp:size=512m
+    mem_limit: 3g
+    pids_limit: 256
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    restart: on-failure
+
+networks:
+  default:
+    ipam:
+      config:
+        # Fixed subnet: Docker's automatic pick can overlap the host's LAN and break port publishing.
+        - subnet: 172.30.250.0/24

@@ -1,0 +1,3 @@
+# Installed with --no-deps (see Dockerfile). Its real dependencies, numpy and OpenCV, are in
+# requirements.txt. 3.1.1 is the first Apache-2.0 release; earlier versions are AGPL-3.0.
+fastmrz==3.1.1

@@ -1,0 +1,10 @@
+# Runtime dependencies. All are permissively licensed (Apache-2.0, MIT or BSD); keep it that way.
+fastapi==0.166.0
+uvicorn==0.56.0
+python-multipart==0.0.34
+numpy==2.5.5
+opencv-python-headless==4.14.0.94
+onnxruntime==1.32.0
+# Ships its PP-OCR text models inside the wheel, so nothing is downloaded at run time.
+rapidocr==3.10.1
+zxing-cpp==3.2.1

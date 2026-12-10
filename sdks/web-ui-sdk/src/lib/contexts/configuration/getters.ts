@@ -26,6 +26,9 @@ export const getUploadFileEndpoint = (templateParams?: StringKV): string =>
 export const getUpdateContextEndpoint = (templateParams?: StringKV): string =>
   resolveEndpoint('updateContext', templateParams);
 
+export const getCurrentUserEndpoint = (templateParams?: StringKV): string =>
+  resolveEndpoint('getCurrentUser', templateParams);
+
 export const getStartVerificationEndpoint = (templateParams?: StringKV): string =>
   resolveEndpoint('startVerification', templateParams);
 

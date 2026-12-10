@@ -660,6 +660,21 @@ export const stepsTheme: TStepsConfigurations = [
     ],
   },
   {
+    name: Steps.SelfieLiveness,
+    id: Steps.SelfieLiveness,
+    elements: [backIconButton, closeIconButton],
+  },
+  {
+    name: Steps.DocumentScan,
+    id: Steps.DocumentScan,
+    elements: [backIconButton, closeIconButton],
+  },
+  {
+    name: Steps.DocumentScanBack,
+    id: Steps.DocumentScanBack,
+    elements: [backIconButton, closeIconButton],
+  },
+  {
     name: Steps.CheckSelfie,
     id: Steps.CheckSelfie,
     elements: [

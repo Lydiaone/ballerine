@@ -62,7 +62,7 @@ interface FlowsUIConfig {
       callbacks?: FlowsEventsConfig;
     };
   };
-  settings?: ConfigSettings;
+  settings?: Partial<ConfigSettings>;
 }
 
 export interface MetricsConfig {
@@ -99,6 +99,7 @@ export interface FlowsBackendConfigEndpoints {
   getConfig?: string;
   uploadFile?: string;
   updateContext?: string;
+  getCurrentUser?: string;
 }
 
 export interface FlowsBackendConfig {
@@ -148,7 +149,8 @@ export interface FlowsTranslations {
 
 export interface BallerineSDKFlows {
   init: (config: FlowsInitOptions) => Promise<void>;
-  mount: (config: IFlowsMountOptions) => void;
+  /** Mounts the flow and returns a function that removes it again. */
+  mount: (config: IFlowsMountOptions) => () => void;
   setConfig: (config: FlowsInitOptions) => Promise<void>;
 }
 

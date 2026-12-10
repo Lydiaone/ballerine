@@ -6,6 +6,7 @@ logs
 node_modules
 .vscode
 dist
+dist-hosted
 dist-ssr
 *.local
 
@@ -27,3 +28,4 @@ examples/**
 !examples/**/README.md
 !examples/**/*.svg
 vite.config.ts.timestamp-*.mjs
+vite.dev.config.ts.timestamp-*.mjs

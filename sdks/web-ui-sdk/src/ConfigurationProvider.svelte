@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, setContext } from 'svelte';
+  import { onDestroy, onMount, setContext } from 'svelte';
   import App from './App.svelte';
   import { BALLERINE_EVENT } from './lib/utils/event-service';
   import { IOuterEvent } from './lib/utils/event-service/types';
@@ -21,18 +21,17 @@
 
   export let useModal = false;
 
-  window.addEventListener(
-    'message',
-    e => {
-      const event = e.data as IOuterEvent;
-      if (event.eventName !== BALLERINE_EVENT) return;
-      if (event.shouldExit) {
-        modalOpened = false;
-        mounted = false;
-      }
-    },
-    false,
-  );
+  const onMessage = (e: MessageEvent) => {
+    const event = e.data as IOuterEvent;
+    if (event.eventName !== BALLERINE_EVENT) return;
+    if (event.shouldExit) {
+      modalOpened = false;
+      mounted = false;
+    }
+  };
+
+  window.addEventListener('message', onMessage, false);
+  onDestroy(() => window.removeEventListener('message', onMessage, false));
 </script>
 
 {#if !isMobile() && useModal}

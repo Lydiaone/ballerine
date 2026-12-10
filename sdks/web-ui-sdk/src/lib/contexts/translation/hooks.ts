@@ -10,18 +10,30 @@ currentLanguage.subscribe(lang => {
   language = lang;
 });
 
-export const t = (namespace: string, key: string) => {
-  let path = `${language}.${namespace}.${key}`;
+const FALLBACK_LANGUAGE = 'en';
+
+const translate = (lang: string, namespace: string, key: string) => {
+  let path = `${lang}.${namespace}.${key}`;
 
   let text = get(texts, path);
   if (!text) {
     const namespacePath = namespace.split('.');
     const lastKey = namespacePath.pop();
-    path = `${language}.${namespacePath.join('.')}.${key}`;
+    path = `${lang}.${namespacePath.join('.')}.${key}`;
     text = get(texts, path);
     console.log('fallback to default translation, missing key', lastKey);
   }
-  return text || 'Missing translation: ' + path;
+
+  return { text, path };
+};
+
+export const t = (namespace: string, key: string) => {
+  const { text, path } = translate(language, namespace, key);
+
+  // A language that is unknown or incomplete falls back to English instead of an error text.
+  return (
+    text || translate(FALLBACK_LANGUAGE, namespace, key).text || 'Missing translation: ' + path
+  );
 };
 
 const get = (obj: Record<string, unknown>, path: string): string => {

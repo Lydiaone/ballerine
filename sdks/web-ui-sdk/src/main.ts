@@ -14,11 +14,8 @@ import {
 export const flows: BallerineSDKFlows = {
   init: config => {
     return new Promise((resolve, reject) => {
-      console.log(
-        'BallerineSDK: Initializing BallerineSDK with version: ',
-        __APP_VERSION__,
-        config,
-      );
+      // The config is not logged: it holds the end user's token (backendConfig.auth).
+      console.log('BallerineSDK: Initializing BallerineSDK with version: ', __APP_VERSION__);
 
       // Always init with no state. This ensures using init to reset the flow returns to the first step with no data.
       void resetAppState();
@@ -79,13 +76,21 @@ export const flows: BallerineSDKFlows = {
       setAuthorizationHeaderJwt(jwt);
     }
 
-    new ConfigurationProvider({
+    const provider = new ConfigurationProvider({
       target: hostElement as HTMLElement,
       props: {
         flowName,
         useModal,
       },
     });
+    let unmounted = false;
+
+    return () => {
+      if (unmounted) return;
+
+      unmounted = true;
+      provider.$destroy();
+    };
   },
   setConfig: function (_config: FlowsInitOptions): Promise<void> {
     throw new Error('Function not implemented.');

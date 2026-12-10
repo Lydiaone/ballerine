@@ -27,7 +27,8 @@ const preloadByExtension = async (src: string): Promise<string> => {
 export const preloadStepImages = async (step: IStepConfiguration): Promise<IStepConfiguration> => {
   const elements = [];
   for (const element of step.elements) {
-    if (element.props.attributes?.src) {
+    // A disabled element is never shown, so its image is not fetched either.
+    if (element.props.attributes?.src && !element.disabled) {
       const src = await preloadByExtension(element.props.attributes?.src);
       elements.push({
         ...element,

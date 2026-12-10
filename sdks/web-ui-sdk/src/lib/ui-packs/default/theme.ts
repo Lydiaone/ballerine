@@ -9,6 +9,7 @@ import {
   TStepsConfigurations,
 } from '../../contexts/configuration';
 import { IUIPackTheme } from '../types';
+import { backIcon, backWhiteIcon, closeIcon, documentBackImage, finalImage } from './images';
 
 const backIconButton: IElement = {
   id: 'back-icon-button',
@@ -16,7 +17,7 @@ const backIconButton: IElement = {
   type: Elements.IconButton,
   props: {
     attributes: {
-      src: 'https://cdn.ballerine.io/ui-packs/default/images/back.svg',
+      src: backIcon,
       alt: 'back',
       width: '28px',
       height: '28px',
@@ -34,7 +35,7 @@ const closeIconButton: IElement = {
   type: Elements.IconCloseButton,
   props: {
     attributes: {
-      src: 'https://cdn.ballerine.io/ui-packs/default/images/close.svg',
+      src: closeIcon,
       alt: 'back',
       width: '18px',
       height: '18px',
@@ -53,7 +54,7 @@ const backWhiteIconButton: IElement = {
   props: {
     attributes: {
       ...backIconButton.props.attributes,
-      src: 'https://cdn.ballerine.io/ui-packs/default/images/back-white.svg',
+      src: backWhiteIcon,
     },
     style: backIconButton.props.style,
   },
@@ -312,7 +313,7 @@ const stepsTheme: TStepsConfigurations = [
         type: Elements.Image,
         props: {
           attributes: {
-            src: 'https://cdn.ballerine.io/ui-packs/default/images/document-photo-back-start.svg',
+            src: documentBackImage,
             alt: 'document-photo-back-start',
             width: '260px',
             height: '212px',
@@ -482,6 +483,21 @@ const stepsTheme: TStepsConfigurations = [
         props: {},
       },
     ],
+  },
+  {
+    name: Steps.SelfieLiveness,
+    id: Steps.SelfieLiveness,
+    elements: [backIconButton, closeIconButton],
+  },
+  {
+    name: Steps.DocumentScan,
+    id: Steps.DocumentScan,
+    elements: [backIconButton, closeIconButton],
+  },
+  {
+    name: Steps.DocumentScanBack,
+    id: Steps.DocumentScanBack,
+    elements: [backIconButton, closeIconButton],
   },
   {
     name: Steps.CheckSelfie,
@@ -686,7 +702,7 @@ const stepsTheme: TStepsConfigurations = [
             margin: '40% 0 0 0',
           },
           attributes: {
-            src: 'https://cdn.ballerine.io/ui-packs/default/images/final.svg',
+            src: finalImage,
             alt: 'final',
             width: '80px',
             height: '80px',

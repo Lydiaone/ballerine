@@ -2,20 +2,25 @@ import { Steps } from './lib/contexts/configuration';
 import { flows } from './main';
 import { DocumentKind, DocumentType } from './lib/contexts/app-state';
 import { FlowsInitOptions } from './types/BallerineSDK';
+import {
+  lydiaOneLivenessSettings,
+  lydiaOneTranslations,
+  lydiaOneUiConfig,
+  lydiaOneWelcomeStep,
+} from './brands/lydia-one';
 
 const ballerineInitConfig: FlowsInitOptions = {
   endUserInfo: { id: 'test-id' },
-  translations: {
-    overrides: {},
-  },
+  translations: lydiaOneTranslations,
   uiConfig: {
+    ...lydiaOneUiConfig,
+    settings: { liveness: lydiaOneLivenessSettings },
     flows: {
       ['my-kyc-flow']: {
         steps: [
-          {
-            name: Steps.Welcome,
-            id: Steps.Welcome,
-          },
+          lydiaOneWelcomeStep,
+          // The liveness check takes the selfie, so it replaces the three selfie steps.
+          { name: Steps.SelfieLiveness, id: Steps.SelfieLiveness },
           {
             name: Steps.DocumentSelection,
             id: Steps.DocumentSelection,
@@ -26,14 +31,12 @@ const ballerineInitConfig: FlowsInitOptions = {
               { type: DocumentType.VOTER_ID, kind: DocumentKind.VOTER_ID },
             ],
           },
-          { name: Steps.DocumentPhoto, id: Steps.DocumentPhoto },
+          // Auto-capturing document photos; the check steps let the user review or retake.
+          { name: Steps.DocumentScan, id: Steps.DocumentScan },
           { name: Steps.CheckDocument, id: Steps.CheckDocument },
           { name: Steps.DocumentPhotoBackStart, id: Steps.DocumentPhotoBackStart },
-          { name: Steps.DocumentPhotoBack, id: Steps.DocumentPhotoBack },
+          { name: Steps.DocumentScanBack, id: Steps.DocumentScanBack },
           { name: Steps.CheckDocumentPhotoBack, id: Steps.CheckDocumentPhotoBack },
-          { name: Steps.SelfieStart, id: Steps.SelfieStart },
-          { name: Steps.Selfie, id: Steps.Selfie },
-          { name: Steps.CheckSelfie, id: Steps.CheckSelfie },
           { name: Steps.Loading, id: Steps.Loading },
           { name: Steps.Final, id: Steps.Final },
         ],

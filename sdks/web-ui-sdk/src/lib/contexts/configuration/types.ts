@@ -24,6 +24,9 @@ export const Steps = {
   SelfieStart: 'selfie-start',
   Selfie: 'selfie',
   CheckSelfie: 'check-selfie',
+  SelfieLiveness: 'selfie-liveness',
+  DocumentScan: 'document-scan',
+  DocumentScanBack: 'document-scan-back',
   A4DocumentStart: 'a4-document-start',
   A4DocumentPhoto: 'a4-document-photo',
   CheckA4Document: 'check-a4-document',
@@ -53,6 +56,7 @@ export const Elements = {
   List: 'list',
   ErrorText: 'error-text',
   Loader: 'loader',
+  FeatureList: 'feature-list',
 } as const;
 
 export type TElements = ObjectValues<typeof Elements>;
@@ -176,4 +180,9 @@ export interface IAppConfiguration extends Partial<IAppConfigurationUI> {
 export interface ConfigSettings {
   cameraSettings: CaptureConfigOption;
   selfieCameraSettings: CaptureConfigOption;
+  /** Where the selfie liveness step loads its face model and WASM runtime from. */
+  liveness?: {
+    modelAssetPath?: string;
+    wasmBasePath?: string;
+  };
 }

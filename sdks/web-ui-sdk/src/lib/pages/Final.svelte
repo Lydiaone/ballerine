@@ -29,7 +29,8 @@
   const handleClose = () => {
     sendFlowCompleteEvent({
       status: VerificationStatuses.COMPLETED,
-      idvResult: DecisionStatus.APPROVED,
+      // Only a synchronous flow knows the result here; otherwise nothing has been decided yet.
+      idvResult: flow.syncFlow ? DecisionStatus.APPROVED : undefined,
     });
   };
 

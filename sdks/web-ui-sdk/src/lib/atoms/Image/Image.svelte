@@ -11,10 +11,16 @@
   const styleProps = configuration.style as ICSSProperties;
   const attributes = configuration.attributes as IAttributes;
   const style = getComponentStyles($globalConfiguration.components?.image || {}, styleProps);
+  // Preloading inlines SVG files as markup; raster images keep their URL.
+  const isInlineSvg = (attributes.src ?? '').trim().startsWith('<');
 </script>
 
 <div {style} height={attributes.height} width={attributes.width} class="container">
-  {@html attributes.src}
+  {#if isInlineSvg}
+    {@html attributes.src}
+  {:else}
+    <img src={attributes.src} alt={attributes.alt} />
+  {/if}
 </div>
 
 <style>
@@ -34,5 +40,10 @@
   .container > :global(svg) {
     max-width: 100%;
     width: var(--width);
+  }
+  .container > img {
+    max-width: 100%;
+    width: var(--width);
+    height: auto;
   }
 </style>

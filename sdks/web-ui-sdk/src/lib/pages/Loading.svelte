@@ -83,11 +83,11 @@
     } catch (error: Error) {
       toast.push(t('general', 'errorDocuments'));
       console.error('Error sending documents', error);
+      // Reported first: the host page shows its own error screen, whatever happens below.
+      sendFlowErrorEvent(error);
       $currentParams = { message: error } as ISelectedParams;
       await preloadStepById($configuration, configuration, 'error', flowName);
       //$currentStepId = 'error';
-
-      sendFlowErrorEvent(error);
 
       return;
     }

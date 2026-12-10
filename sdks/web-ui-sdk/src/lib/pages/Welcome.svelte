@@ -3,6 +3,7 @@
   import { configuration } from '../contexts/configuration';
   import { Elements } from '../contexts/configuration/types';
   import List from '../molecules/List/List.svelte';
+  import FeatureList from '../molecules/FeatureList/FeatureList.svelte';
   import { T } from '../contexts/translation';
   import { sendButtonClickEvent } from '../utils/event-service/utils';
   import { appState } from '../contexts/app-state';
@@ -67,6 +68,13 @@
     {/if}
     {#if element.type === Elements.List}
       <List configuration={element.props} />
+    {/if}
+    {#if element.type === Elements.FeatureList}
+      <FeatureList
+        configuration={element.props}
+        items={element.elements ?? []}
+        namespace={stepNamespace}
+      />
     {/if}
     {#if element.type === Elements.Button}
       <NextStepButton configuration={element.props}>

@@ -1,0 +1,17 @@
+{
+  "en": {
+    "welcome": {
+      "title": "LYDIA ONE KYC",
+      "button": "Verify my identity ›",
+      "feature-identity": "Identity Verification",
+      "feature-face": "Face Scan",
+      "feature-secure": "Secure & Fast",
+      "footer": "Your data is used only to verify your identity."
+    },
+    "final": {
+      "title": "Photos submitted",
+      "description": "We received your selfie and document. You'll get the result in the app you came from.",
+      "button": "Done"
+    }
+  }
+}

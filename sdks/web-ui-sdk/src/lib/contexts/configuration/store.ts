@@ -5,6 +5,12 @@ import { configuration as defaultConfiguration } from '../../configuration/confi
 
 export const configuration = writable<IAppConfiguration>(defaultConfiguration);
 
-Object.defineProperty(window, 'configStore', {
-  get: () => configuration.subscribe(e => console.log(e)),
-});
+// A debugging aid for development only: it prints the configuration, which holds the end user's
+// token.
+if (import.meta.env.DEV) {
+  Object.defineProperty(window, 'configStore', {
+    // Configurable, so loading this module again (hot reload) can define it again.
+    configurable: true,
+    get: () => configuration.subscribe(e => console.log(e)),
+  });
+}

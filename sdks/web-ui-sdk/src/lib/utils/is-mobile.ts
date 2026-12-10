@@ -1,15 +1,18 @@
-export const isMobile = () => {
-  const toMatch = [
-    /Android/i,
-    /webOS/i,
-    /iPhone/i,
-    /iPad/i,
-    /iPod/i,
-    /BlackBerry/i,
-    /Windows Phone/i,
-  ];
+const MOBILE_USER_AGENTS = [
+  /Android/i,
+  /webOS/i,
+  /iPhone/i,
+  /iPad/i,
+  /iPod/i,
+  /BlackBerry/i,
+  /Windows Phone/i,
+];
 
-  return toMatch.some(toMatchItem => {
-    return navigator.userAgent.match(toMatchItem);
-  });
+export const isMobile = () => {
+  const { userAgent, maxTouchPoints } = navigator;
+
+  if (MOBILE_USER_AGENTS.some(pattern => pattern.test(userAgent))) return true;
+
+  // iPadOS presents itself as a Mac, in Safari and in apps' web views. Macs have no touch screen.
+  return /Macintosh/i.test(userAgent) && maxTouchPoints > 1;
 };

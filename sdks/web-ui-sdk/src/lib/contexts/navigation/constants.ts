@@ -10,6 +10,8 @@ import {
   SelfieStart,
   Selfie,
   CheckSelfie,
+  SelfieLiveness,
+  DocumentScan,
   Final,
   DocumentPhotoBackStart,
   Loading,
@@ -42,6 +44,10 @@ export const steps = [
   { name: Steps.SelfieStart, component: SelfieStart },
   { name: Steps.Selfie, component: Selfie },
   { name: Steps.CheckSelfie, component: CheckSelfie },
+  { name: Steps.SelfieLiveness, component: SelfieLiveness },
+  // One page serves both sides; it reads the side from the step name.
+  { name: Steps.DocumentScan, component: DocumentScan },
+  { name: Steps.DocumentScanBack, component: DocumentScan, type: 'back-side' },
   { name: Steps.Loading, component: Loading },
   {
     name: Steps.Resubmission,

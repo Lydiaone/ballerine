@@ -4,9 +4,9 @@ import { Steps } from '../lib/contexts/configuration';
 import { FlowsInitOptions } from '../types/BallerineSDK';
 import {
   lydiaOneLivenessSettings,
+  lydiaOneSteps,
   lydiaOneTranslations,
   lydiaOneUiConfig,
-  lydiaOneWelcomeStep,
 } from '../brands/lydia-one';
 
 export const FLOW_NAME = 'kyc';
@@ -30,12 +30,17 @@ export const getFlowOptions = ({
       default: { steps: [] },
       [FLOW_NAME]: {
         steps: [
-          lydiaOneWelcomeStep,
+          { name: Steps.Welcome, id: Steps.Welcome, ...lydiaOneSteps[Steps.Welcome] },
           // The liveness check takes the selfie, so it replaces the three selfie steps.
-          { name: Steps.SelfieLiveness, id: Steps.SelfieLiveness },
+          {
+            name: Steps.SelfieLiveness,
+            id: Steps.SelfieLiveness,
+            ...lydiaOneSteps[Steps.SelfieLiveness],
+          },
           {
             name: Steps.DocumentSelection,
             id: Steps.DocumentSelection,
+            ...lydiaOneSteps[Steps.DocumentSelection],
             documentOptions: [
               { type: DocumentType.ID_CARD, kind: DocumentKind.ID_CARD },
               { type: DocumentType.DRIVERS_LICENSE, kind: DocumentKind.DRIVERS_LICENSE },
@@ -44,13 +49,33 @@ export const getFlowOptions = ({
             ],
           },
           // Auto-capturing document photos; the check steps let the user review or retake.
-          { name: Steps.DocumentScan, id: Steps.DocumentScan },
-          { name: Steps.CheckDocument, id: Steps.CheckDocument },
-          { name: Steps.DocumentPhotoBackStart, id: Steps.DocumentPhotoBackStart },
-          { name: Steps.DocumentScanBack, id: Steps.DocumentScanBack },
-          { name: Steps.CheckDocumentPhotoBack, id: Steps.CheckDocumentPhotoBack },
-          { name: Steps.Loading, id: Steps.Loading },
-          { name: Steps.Final, id: Steps.Final },
+          {
+            name: Steps.DocumentScan,
+            id: Steps.DocumentScan,
+            ...lydiaOneSteps[Steps.DocumentScan],
+          },
+          {
+            name: Steps.CheckDocument,
+            id: Steps.CheckDocument,
+            ...lydiaOneSteps[Steps.CheckDocument],
+          },
+          {
+            name: Steps.DocumentPhotoBackStart,
+            id: Steps.DocumentPhotoBackStart,
+            ...lydiaOneSteps[Steps.DocumentPhotoBackStart],
+          },
+          {
+            name: Steps.DocumentScanBack,
+            id: Steps.DocumentScanBack,
+            ...lydiaOneSteps[Steps.DocumentScanBack],
+          },
+          {
+            name: Steps.CheckDocumentPhotoBack,
+            id: Steps.CheckDocumentPhotoBack,
+            ...lydiaOneSteps[Steps.CheckDocumentPhotoBack],
+          },
+          { name: Steps.Loading, id: Steps.Loading, ...lydiaOneSteps[Steps.Loading] },
+          { name: Steps.Final, id: Steps.Final, ...lydiaOneSteps[Steps.Final] },
         ],
       },
     },

@@ -405,16 +405,17 @@
 
 <style>
   .scan-page {
-    --gold: var(--general-colors-primary, #ac8450);
-    --gold-soft: color-mix(in srgb, var(--gold) 16%, transparent);
-    --ink: #16161d;
-    --muted: #6e6e78;
+    --accent: var(--general-colors-primary, #ff233b);
+    --done: #34c77b;
+    --ink: var(--general-colors-secondary, #f4f6fb);
+    --muted: #8a93a6;
+    --line: rgba(255, 255, 255, 0.1);
     box-sizing: border-box;
     height: 100%;
     display: flex;
     flex-direction: column;
     align-items: center;
-    padding: 76px 24px 24px;
+    padding: 88px 24px 24px;
     position: var(--position, relative);
     background: var(--background);
     text-align: center;
@@ -429,7 +430,7 @@
     font-weight: 700;
     letter-spacing: 0.16em;
     text-transform: uppercase;
-    color: var(--gold);
+    color: var(--accent);
   }
   .scan-instruction {
     margin: 10px 0 0;
@@ -455,8 +456,10 @@
     inset: 9px;
     overflow: hidden;
     border-radius: 14px;
-    background: #1d1d24;
-    box-shadow: 0 22px 50px rgba(22, 22, 29, 0.18);
+    background: #10141c;
+    box-shadow:
+      0 24px 60px rgba(0, 0, 0, 0.55),
+      inset 0 0 0 1px rgba(255, 255, 255, 0.12);
   }
   .scan-viewport video,
   .scan-shot {
@@ -488,11 +491,11 @@
   }
   .scan-progress rect {
     fill: none;
-    stroke: var(--gold);
+    stroke: var(--done);
     stroke-width: 3;
     stroke-linecap: round;
     transition: stroke-dashoffset 0.15s linear;
-    filter: drop-shadow(0 0 3px color-mix(in srgb, var(--gold) 55%, transparent));
+    filter: drop-shadow(0 0 4px color-mix(in srgb, var(--done) 60%, transparent));
   }
 
   .scan-corners span {
@@ -504,7 +507,7 @@
     transition: border-color 0.2s ease;
   }
   .scan-stage.detected .scan-corners span {
-    border-color: color-mix(in srgb, var(--gold) 75%, white);
+    border-color: color-mix(in srgb, var(--done) 80%, white);
   }
   .scan-corners span:nth-child(1) {
     top: 7%;
@@ -543,9 +546,9 @@
     background: linear-gradient(
       180deg,
       transparent,
-      color-mix(in srgb, var(--gold) 30%, transparent)
+      color-mix(in srgb, var(--accent) 28%, transparent)
     );
-    border-bottom: 2px solid color-mix(in srgb, var(--gold) 80%, white);
+    border-bottom: 2px solid color-mix(in srgb, var(--accent) 80%, white);
     animation: scan-sweep 2.2s ease-in-out infinite;
   }
 
@@ -561,7 +564,7 @@
     inset: 0;
     display: grid;
     place-items: center;
-    background: rgba(22, 22, 29, 0.25);
+    background: rgba(8, 10, 14, 0.35);
     animation: scan-fade-in 0.3s ease-out;
   }
   .scan-check svg {
@@ -570,11 +573,11 @@
     animation: scan-pop 0.45s cubic-bezier(0.2, 1.4, 0.4, 1);
   }
   .scan-check circle {
-    fill: var(--gold);
+    fill: var(--done);
   }
   .scan-check path {
     fill: none;
-    stroke: #fff;
+    stroke: #06130c;
     stroke-width: 3.5;
     stroke-linecap: round;
     stroke-linejoin: round;
@@ -597,12 +600,12 @@
     align-items: center;
     gap: 6px;
     padding: 8px 14px;
-    border: 1px solid rgba(22, 22, 29, 0.08);
+    border: 1px solid var(--line);
     border-radius: 999px;
-    background: #fff;
+    background: rgba(255, 255, 255, 0.04);
     font-size: 13px;
     font-weight: 600;
-    color: #9a9aa3;
+    color: var(--muted);
     transition: all 0.2s ease;
   }
   .scan-check-item svg {
@@ -615,9 +618,9 @@
     stroke-linejoin: round;
   }
   .scan-check-item.met {
-    color: #fff;
-    background: var(--gold);
-    border-color: transparent;
+    color: var(--done);
+    background: color-mix(in srgb, var(--done) 14%, transparent);
+    border-color: color-mix(in srgb, var(--done) 40%, transparent);
   }
 
   .scan-button {
@@ -625,10 +628,10 @@
     align-items: center;
     gap: 8px;
     margin: 18px 0 0;
-    padding: 12px 22px;
-    border: 1px solid rgba(22, 22, 29, 0.14);
-    border-radius: 999px;
-    background: transparent;
+    padding: 13px 22px;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    border-radius: 14px;
+    background: rgba(255, 255, 255, 0.04);
     color: var(--ink);
     font: inherit;
     font-size: 14px;
@@ -649,16 +652,22 @@
     stroke-linejoin: round;
   }
   .scan-button.primary {
+    padding: 15px 32px;
     border-color: transparent;
-    background: var(--gold);
+    border-radius: 16px;
+    background: var(--accent);
+    box-shadow: 0 10px 28px color-mix(in srgb, var(--accent) 28%, transparent);
     color: #fff;
+    font-size: 16px;
+    font-weight: 700;
   }
 
   .scan-tip {
     margin: auto 0 0;
     padding-top: 18px;
-    font-size: 12px;
-    color: #8c8c96;
+    font-size: 13px;
+    line-height: 1.45;
+    color: var(--muted);
   }
 
   .scan-measurements {

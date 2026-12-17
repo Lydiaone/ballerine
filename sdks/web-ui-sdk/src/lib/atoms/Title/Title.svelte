@@ -19,6 +19,7 @@
   h1 {
     font-size: var(--font-size);
     font-weight: var(--font-weight);
+    line-height: var(--line-height);
     margin: var(--margin);
     width: var(--width);
     padding: var(--padding);

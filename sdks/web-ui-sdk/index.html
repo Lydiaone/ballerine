@@ -9,26 +9,30 @@
     <!-- The link's token is in the address; never pass the address on to other sites. -->
     <meta name="referrer" content="no-referrer" />
     <meta name="robots" content="noindex, nofollow" />
+    <meta name="theme-color" content="#080a0e" />
+    <meta name="color-scheme" content="dark" />
     <title>Identity verification</title>
     <style>
       html,
       body {
         height: 100%;
         margin: 0;
+        /* The page's colour (src/brands/lydia-one.ts), so nothing flashes white while it loads. */
+        background: #080a0e;
       }
       .page-loader {
         height: 100%;
         display: flex;
         align-items: center;
         justify-content: center;
-        background: #f4f4f8;
+        background: #080a0e;
       }
       .page-loader::after {
         content: '';
         width: 36px;
         height: 36px;
-        border: 3px solid #e2d6c3;
-        border-top-color: #ae8b55;
+        border: 3px solid rgba(255, 255, 255, 0.12);
+        border-top-color: #ff233b;
         border-radius: 50%;
         animation: page-loader-spin 0.9s linear infinite;
       }

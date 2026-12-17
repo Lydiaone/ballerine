@@ -23,6 +23,7 @@
     transition: all 0.1s ease-in;
     font-size: var(--font-size);
     font-weight: var(--font-weight);
+    line-height: var(--line-height);
     margin: var(--margin);
     text-align: var(--text-align);
     color: var(--color);

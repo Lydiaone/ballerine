@@ -68,10 +68,10 @@ describe('verification link on a phone', () => {
   it('shows the welcome screen and keeps the token out of every address', async () => {
     await import('./main');
 
-    await waitFor(() => expect(screen.getByText('LYDIA ONE KYC')).toBeInTheDocument(), {
+    await waitFor(() => expect(screen.getByText('Verify your identity')).toBeInTheDocument(), {
       timeout: 5000,
     });
-    expect(screen.getByRole('button', { name: /Verify my identity/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Start verification/ })).toBeInTheDocument();
 
     const backendCalls = requests.filter(request => request.url.includes('/collection-flow/'));
 
@@ -132,7 +132,7 @@ describe('verification link on a phone', () => {
     get(configuration).flows.kyc.callbacks?.onFlowError?.({} as never);
 
     expect(await screen.findByRole('heading')).toHaveTextContent("We couldn't send your photos");
-    expect(screen.queryByText('LYDIA ONE KYC')).toBeNull();
+    expect(screen.queryByText('Verify your identity')).toBeNull();
 
     // A flow left alive would follow the step change and switch the camera on.
     currentStepId.set('selfie-liveness');

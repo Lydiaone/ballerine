@@ -171,6 +171,9 @@
     position: absolute;
     top: 50%;
     left: 50%;
+    /* Wide enough to keep a sentence on one line where the screen allows it. */
+    width: 100%;
+    padding: 0 24px;
     transform: translate(-50%, calc(-50% + -86px));
     z-index: 100;
   }

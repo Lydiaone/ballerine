@@ -65,7 +65,10 @@
   .content {
     width: 415px;
     height: 660px;
-    box-shadow: 0 20px 40px rgba(0, 0, 0, 0.05);
+    /* The thin ring keeps a dark flow apart from the dimmed page behind it. */
+    box-shadow:
+      0 20px 40px rgba(0, 0, 0, 0.05),
+      0 0 0 1px rgba(255, 255, 255, 0.1);
     border-radius: 35px;
     overflow: hidden;
   }

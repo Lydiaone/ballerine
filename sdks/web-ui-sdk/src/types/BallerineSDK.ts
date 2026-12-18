@@ -100,6 +100,11 @@ export interface FlowsBackendConfigEndpoints {
   uploadFile?: string;
   updateContext?: string;
   getCurrentUser?: string;
+  /** What the link's token can still be used for. */
+  linkState?: string;
+  consent?: string;
+  /** Hands the verification in; the link stops working. */
+  submit?: string;
 }
 
 export interface FlowsBackendConfig {

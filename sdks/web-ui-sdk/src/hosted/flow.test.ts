@@ -46,9 +46,13 @@ describe('verification link on a phone', () => {
 
         if (url.endsWith('/lydia-one/translations.json'))
           return Promise.resolve(new Response(brandTexts));
-        if (url.endsWith('/collection-flow/user'))
-          return Promise.resolve(new Response('{"id":"u"}'));
-        if (url.endsWith('/collection-flow/documents')) return Promise.resolve(new Response('[]'));
+        if (url.endsWith('/collection-flow/link'))
+          return Promise.resolve(
+            new Response(
+              // The consent the page asks for, already given (CONSENT_VERSION in page.ts).
+              '{"state":"open","returnUrl":null,"consent":true,"consentVersion":"2026-12-11"}',
+            ),
+          );
         if (url.endsWith('.svg')) return Promise.resolve(new Response('<svg></svg>'));
 
         return Promise.resolve(new Response('', { status: 404 }));
@@ -75,10 +79,7 @@ describe('verification link on a phone', () => {
 
     const backendCalls = requests.filter(request => request.url.includes('/collection-flow/'));
 
-    expect(backendCalls.map(request => request.url)).toEqual([
-      '/api/v1/collection-flow/user',
-      '/api/v1/collection-flow/documents',
-    ]);
+    expect(backendCalls.map(request => request.url)).toEqual(['/api/v1/collection-flow/link']);
     backendCalls.forEach(request => expect(request.authorization).toBe(`Bearer ${TOKEN}`));
     // The token is in no address.
     requests.forEach(request => expect(request.url).not.toContain(TOKEN));

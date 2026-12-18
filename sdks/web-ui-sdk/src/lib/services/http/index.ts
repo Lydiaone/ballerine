@@ -4,13 +4,13 @@ import { IDocumentVerificationResponse } from './types';
 import {
   getAuthorizationHeader,
   getCurrentUserEndpoint,
+  getSubmitEndpoint,
   getUpdateContextEndpoint,
   getUploadFileEndpoint,
   getVerificationStatusEndpoint,
 } from '../../contexts/configuration/getters';
 import { AnyRecord } from '../../../types';
 import { createOwnDocumentType, hasDocumentType } from './document-type';
-import { createMarkerFile, SUBMISSION_MARKER } from './submission-marker';
 
 export const generateParams = (data: IDocumentVerificationResponse): ISelectedParams => {
   const params: ISelectedParams = { sync: true };
@@ -195,7 +195,7 @@ const createDocumentForm = ({
  * Stores a file as a document of this case and returns the document's id.
  *
  * The API refuses a category and type it already holds (409). That is either this case's own
- * document from an earlier attempt, which is then reused, or a document of an earlier case of
+ * document from an earlier attempt, which then gets the new file, or a document of an earlier case of
  * the same person, which this case cannot see: the API allows a category and type once per
  * person, not once per case. The document is then stored under a type of its own.
  */
@@ -205,7 +205,6 @@ const storeDocument = async ({
   file,
   fileName,
   failure,
-  replaceStored,
 }: {
   endUserId: string;
   fields: IPageUploadFields;
@@ -213,8 +212,6 @@ const storeDocument = async ({
   fileName: string;
   /** Starts the error message, for example "Error uploading selfie.jpeg". */
   failure: string;
-  /** Whether a document stored by an earlier attempt gets this file, or is left as it is. */
-  replaceStored: boolean;
 }): Promise<string> => {
   // Resolved here, not when this module loads, so a backend URL set by flows.init() is used.
   const uploadFileEndpoint = getUploadFileEndpoint();
@@ -231,8 +228,6 @@ const storeDocument = async ({
     const storedDocument = documents.find(
       document => document.category === fields.category && hasDocumentType(document, fields.type),
     );
-
-    if (storedDocument && !replaceStored) return storedDocument.id;
 
     if (storedDocument) {
       const reuploadFormData = new FormData();
@@ -291,7 +286,6 @@ const uploadPage = async ({
     file,
     fileName,
     failure: `Error uploading ${fileName}`,
-    replaceStored: true,
   });
   const document = (await httpGet(`${getUploadFileEndpoint()}/${documentId}`)) as IUploadedDocument;
   const fileId = document.files?.[0]?.fileId;
@@ -303,16 +297,19 @@ const uploadPage = async ({
   return fileId;
 };
 
-// Stored last, so it exists only when everything before it succeeded.
-const markSubmitted = async (endUserId: string) => {
-  await storeDocument({
-    endUserId,
-    fields: { ...SUBMISSION_MARKER, documentType: 'document', documentVariant: 'other' },
-    file: createMarkerFile(),
-    fileName: 'submitted.png',
-    failure: 'Error completing the submission',
-    replaceStored: false,
+// Hands the verification in, after every photo is stored and listed in the case. The backend
+// moves the case on to review and ends the link, so this is the last request made with it.
+const submit = async () => {
+  const response = await fetch(getSubmitEndpoint(), {
+    method: 'POST',
+    headers: { Authorization: getAuthorizationHeader() },
   });
+
+  if (!response.ok) {
+    throw new Error(
+      `Error completing the submission. http code: ${response.status}, ${response.statusText}.`,
+    );
+  }
 };
 
 export const verifyDocuments = async (data: IStoreData): Promise<string> => {
@@ -347,7 +344,7 @@ export const verifyDocuments = async (data: IStoreData): Promise<string> => {
   );
 
   await updateContext({ documents });
-  await markSubmitted(endUserId);
+  await submit();
 
   const verificationId = documents[0].pages[0].ballerineFileId;
   localStorage.setItem('verificationId', verificationId);

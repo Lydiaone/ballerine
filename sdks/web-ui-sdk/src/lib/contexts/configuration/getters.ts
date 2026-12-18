@@ -29,6 +29,15 @@ export const getUpdateContextEndpoint = (templateParams?: StringKV): string =>
 export const getCurrentUserEndpoint = (templateParams?: StringKV): string =>
   resolveEndpoint('getCurrentUser', templateParams);
 
+export const getLinkStateEndpoint = (templateParams?: StringKV): string =>
+  resolveEndpoint('linkState', templateParams);
+
+export const getConsentEndpoint = (templateParams?: StringKV): string =>
+  resolveEndpoint('consent', templateParams);
+
+export const getSubmitEndpoint = (templateParams?: StringKV): string =>
+  resolveEndpoint('submit', templateParams);
+
 export const getStartVerificationEndpoint = (templateParams?: StringKV): string =>
   resolveEndpoint('startVerification', templateParams);
 

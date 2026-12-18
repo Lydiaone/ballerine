@@ -1,12 +1,11 @@
 import { fireEvent, screen, waitFor } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 // Imported before any other SDK module: see the note in the stand-in for '../main' below.
-import { createVerificationPage, HANDOFF_POLL_MS } from './page';
+import { CONSENT_VERSION, createVerificationPage, HANDOFF_POLL_MS } from './page';
 import { flows } from '../main';
 import { currentStepId } from '../lib/contexts/app-state';
 import { configuration } from '../lib/contexts/configuration';
 import { currentLanguage } from '../lib/contexts/translation';
-import { SUBMISSION_MARKER } from '../lib/services/http/submission-marker';
 import { notifyHost } from './host-bridge';
 
 const TOKEN = 'da319555-bc61-4761-9a12-1092bbe182cf';
@@ -54,9 +53,11 @@ const openedBy = (type: string) =>
 const hostEvents = () =>
   (notifyHost as unknown as ReturnType<typeof vi.fn>).mock.calls.map(([event]) => event as string);
 
+// The requests the page itself makes: what its link can still be used for, and the person's
+// agreement before the first photo.
 interface IBackend {
-  user: () => Response;
-  documents: () => Response;
+  link: () => Response;
+  consent: () => Response;
 }
 
 interface IFlowCallbacks {
@@ -65,12 +66,11 @@ interface IFlowCallbacks {
 }
 
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status });
-const photos = [
-  { category: 'selfie', type: 'selfie' },
-  { category: 'id_card', type: 'id_card_front' },
-  { category: 'id_card', type: 'id_card_back' },
-];
-const submittedDocuments = [...photos, SUBMISSION_MARKER];
+// The person agreed already, unless a test says otherwise.
+const openLink = (returnUrl: string | null = null) =>
+  json(200, { state: 'open', returnUrl, consent: true, consentVersion: CONSENT_VERSION });
+const submittedLink = () => json(200, { state: 'submitted', returnUrl: null });
+const linkRequest = { headers: { Authorization: `Bearer ${TOKEN}` }, cache: 'no-store' };
 
 const realFetch = globalThis.fetch;
 
@@ -106,9 +106,9 @@ const runPendingCheck = () => {
 };
 
 beforeEach(() => {
-  backend = { user: () => json(200, { id: 'user' }), documents: () => json(200, []) };
-  fetchFn = vi.fn((url: RequestInfo | URL) =>
-    Promise.resolve(String(url).endsWith('/user') ? backend.user() : backend.documents()),
+  backend = { link: () => openLink(), consent: () => new Response(null, { status: 204 }) };
+  fetchFn = vi.fn((url: string) =>
+    Promise.resolve(url.endsWith('/collection-flow/consent') ? backend.consent() : backend.link()),
   );
   vi.stubGlobal('fetch', fetchFn);
   mount.mockClear();
@@ -165,11 +165,8 @@ describe('verification page', () => {
     await openPage(`#t=${TOKEN}`);
     await heading();
 
-    expect(fetchFn).toHaveBeenCalledTimes(2);
-    fetchFn.mock.calls.forEach(([url, init]) => {
-      expect(String(url)).toMatch(/^\/api\/v1\/collection-flow\/(user|documents)$/);
-      expect(init).toEqual({ headers: { Authorization: `Bearer ${TOKEN}` } });
-    });
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    expect(fetchFn).toHaveBeenCalledWith('/api/v1/collection-flow/link', linkRequest);
   });
 
   it('takes the token out of the address and still finds it after a reload', async () => {
@@ -187,7 +184,7 @@ describe('verification page', () => {
     await page.start();
 
     expect(await heading()).toHaveTextContent('Continue on your phone');
-    expect(fetchFn.mock.calls[0][1]).toEqual({ headers: { Authorization: `Bearer ${TOKEN}` } });
+    expect(fetchFn.mock.calls[0][1]).toEqual(linkRequest);
   });
 
   it('does not continue the previous verification when the page is opened without a link', async () => {
@@ -206,7 +203,7 @@ describe('verification page', () => {
   });
 
   it('says so when the link has expired', async () => {
-    backend.user = () => json(401, { message: 'Token has expired' });
+    backend.link = () => json(401, { message: 'Token has expired' });
     await openPage(`#t=${TOKEN}`);
 
     expect(await heading()).toHaveTextContent('This link has expired');
@@ -216,7 +213,7 @@ describe('verification page', () => {
 
   it('does not start the flow again once the verification is submitted', async () => {
     usePhone();
-    backend.documents = () => json(200, submittedDocuments);
+    backend.link = submittedLink;
     await openPage(`#t=${TOKEN}`);
 
     expect(await heading()).toHaveTextContent('Photos submitted');
@@ -226,7 +223,6 @@ describe('verification page', () => {
 
   it('lets the user start over after an upload that stopped half way', async () => {
     usePhone();
-    backend.documents = () => json(200, photos);
     await openPage(`#t=${TOKEN}`);
 
     expect(mount).toHaveBeenCalledTimes(1);
@@ -234,13 +230,13 @@ describe('verification page', () => {
   });
 
   it('offers a retry when the backend cannot be reached', async () => {
-    backend.user = () => json(503, {});
+    backend.link = () => json(503, {});
     await openPage(`#t=${TOKEN}`);
 
     expect(await heading()).toHaveTextContent("Can't connect");
     expect(hostEvents()).toEqual([]);
 
-    backend.user = () => json(200, { id: 'user' });
+    backend.link = () => openLink();
     await fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
 
     // The notice gives way to a loader at once, so the button cannot be pressed twice.
@@ -343,7 +339,7 @@ describe('verification page', () => {
       runPendingCheck();
       await new Promise(resolve => setTimeout(resolve, 20));
       expect(pendingChecks).toHaveLength(0);
-      expect(fetchFn).toHaveBeenCalledTimes(2);
+      expect(fetchFn).toHaveBeenCalledTimes(1);
     });
 
     it('notices when the verification is finished on the phone', async () => {
@@ -351,14 +347,13 @@ describe('verification page', () => {
       await heading();
       expect(pendingChecks).toHaveLength(1);
 
-      // Photos are arriving but the phone is not done: the code stays.
-      backend.documents = () => json(200, photos);
+      // The phone is not done: the code stays.
       runPendingCheck();
       await waitFor(() => expect(pendingChecks).toHaveLength(1));
       expect(screen.getByRole('heading')).toHaveTextContent('Continue on your phone');
       expect(hostEvents()).toEqual([]);
 
-      backend.documents = () => json(200, submittedDocuments);
+      backend.link = submittedLink;
       runPendingCheck();
 
       await waitFor(() =>
@@ -373,7 +368,7 @@ describe('verification page', () => {
       await openPage(`#t=${TOKEN}`);
       await heading();
 
-      backend.user = () => json(502, {});
+      backend.link = () => json(502, {});
       runPendingCheck();
 
       await waitFor(() => expect(pendingChecks).toHaveLength(1));
@@ -394,7 +389,7 @@ describe('verification page', () => {
       hidden.mockReturnValue(false);
       runPendingCheck();
       await waitFor(() => expect(pendingChecks).toHaveLength(1));
-      expect(fetchFn).toHaveBeenCalledTimes(2);
+      expect(fetchFn).toHaveBeenCalledTimes(1);
     });
 
     it('stops checking after half an hour', async () => {
@@ -425,7 +420,7 @@ describe('verification page', () => {
       await openPage(`#t=${TOKEN}`);
       await heading();
 
-      backend.documents = () => json(200, submittedDocuments);
+      backend.link = submittedLink;
       runPendingCheck();
       await fireEvent.click(screen.getByRole('button', { name: 'Continue on this device' }));
       await new Promise(resolve => setTimeout(resolve, 20));
@@ -468,6 +463,30 @@ describe('verification page', () => {
       expect(screen.queryByRole('heading')).toBeNull();
     });
 
+    it("prefers the verification's own return address, which the backend reports", async () => {
+      usePhone();
+      backend.link = () => openLink('lydiaone://kyc/verification-7');
+      await openPage(`#t=${TOKEN}`, 'lydiaone://kyc-done');
+
+      flowCallbacks().onFlowComplete();
+
+      expect(navigate).toHaveBeenCalledWith('lydiaone://kyc/verification-7');
+    });
+
+    it.each(['javascript:alert(1)', 'data:text/html,<p>hi</p>', '/relative', 'not an address'])(
+      'does not follow the return address %s',
+      async returnUrl => {
+        usePhone();
+        backend.link = () => openLink(returnUrl);
+        await openPage(`#t=${TOKEN}`);
+
+        flowCallbacks().onFlowComplete();
+
+        expect(navigate).not.toHaveBeenCalled();
+        expect(await heading()).toHaveTextContent('Photos submitted');
+      },
+    );
+
     it('offers to start over when the upload fails', async () => {
       usePhone();
       await openPage(`#t=${TOKEN}`);
@@ -489,6 +508,207 @@ describe('verification page', () => {
       // The flow that replaced it stays.
       expect(unmount(0)).toHaveBeenCalledTimes(1);
       expect(unmount(1)).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('after a reviewer asked for new photos', () => {
+    const retakeLink = (retake: unknown) => () =>
+      json(200, {
+        state: 'open',
+        returnUrl: null,
+        consent: true,
+        consentVersion: CONSENT_VERSION,
+        retake,
+      });
+
+    it("says so, with the reviewer's note, before the flow starts", async () => {
+      usePhone();
+      backend.link = retakeLink([
+        { document: 'passport', reason: 'Blurry image' },
+        { document: 'id_card', reason: 'Blurry image' },
+        { document: 'voter_id', reason: null },
+      ]);
+      await openPage(`#t=${TOKEN}`);
+
+      expect(await heading()).toHaveTextContent('New photos needed');
+      expect(screen.getByText("Reviewer's note: Blurry image")).toBeInTheDocument();
+      expect(mount).not.toHaveBeenCalled();
+
+      await fireEvent.click(screen.getByRole('button', { name: 'Take new photos' }));
+
+      expect(mount).toHaveBeenCalledTimes(1);
+    });
+
+    it('shows no note when the reviewer left none', async () => {
+      usePhone();
+      backend.link = retakeLink([{ document: 'passport', reason: null }]);
+      await openPage(`#t=${TOKEN}`);
+
+      expect(await heading()).toHaveTextContent('New photos needed');
+      expect(screen.queryByText(/Reviewer's note/)).not.toBeInTheDocument();
+    });
+
+    it('shows a note as text, never as markup', async () => {
+      usePhone();
+      backend.link = retakeLink([{ document: 'passport', reason: '<img src=x onerror=alert(1)>' }]);
+      await openPage(`#t=${TOKEN}`);
+
+      expect(await heading()).toHaveTextContent('New photos needed');
+      expect(document.querySelector('img[src="x"]')).toBeNull();
+      expect(screen.getByText(/<img src=x onerror=alert\(1\)>/)).toBeInTheDocument();
+    });
+
+    it('offers the phone hand-over on a desktop once the request was read', async () => {
+      backend.link = retakeLink([{ document: 'passport', reason: 'Blurry image' }]);
+      await openPage(`#t=${TOKEN}`);
+
+      expect(await heading()).toHaveTextContent('New photos needed');
+
+      await fireEvent.click(screen.getByRole('button', { name: 'Take new photos' }));
+
+      expect(await heading()).toHaveTextContent('Continue on your phone');
+      expect(mount).not.toHaveBeenCalled();
+    });
+
+    it('starts the flow as usual when nothing was asked for again', async () => {
+      usePhone();
+      backend.link = retakeLink([]);
+      await openPage(`#t=${TOKEN}`);
+
+      expect(mount).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('before the first photo', () => {
+    const PRIVACY_NOTICE = 'https://example.com/privacy';
+    const linkWithoutConsent =
+      (extra: Record<string, unknown> = {}) =>
+      () =>
+        json(200, { state: 'open', returnUrl: null, consent: false, ...extra });
+    const consentCalls = () =>
+      fetchFn.mock.calls.filter(([url]) => (url as string).endsWith('/collection-flow/consent'));
+    const agree = () => fireEvent.click(screen.getByRole('button', { name: 'I agree, continue' }));
+
+    it('asks the person to agree and tells the backend before the flow starts', async () => {
+      usePhone();
+      backend.link = linkWithoutConsent();
+      await openPage(`#t=${TOKEN}`);
+
+      expect(await heading()).toHaveTextContent('Before you start');
+      expect(mount).not.toHaveBeenCalled();
+      expect(consentCalls()).toHaveLength(0);
+
+      await agree();
+      await waitFor(() => expect(mount).toHaveBeenCalledTimes(1));
+
+      expect(consentCalls()).toEqual([
+        [
+          '/api/v1/collection-flow/consent',
+          {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${TOKEN}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ version: CONSENT_VERSION }),
+          },
+        ],
+      ]);
+      expect(hostEvents()).toEqual(['loaded']);
+    });
+
+    it('does not ask again once the person agreed', async () => {
+      usePhone();
+      await openPage(`#t=${TOKEN}`);
+
+      expect(mount).toHaveBeenCalledTimes(1);
+      expect(consentCalls()).toHaveLength(0);
+    });
+
+    it('asks again when the person agreed to an earlier wording', async () => {
+      usePhone();
+      backend.link = linkWithoutConsent({ consent: true, consentVersion: '2020-01-01' });
+      await openPage(`#t=${TOKEN}`);
+
+      expect(await heading()).toHaveTextContent('Before you start');
+      expect(mount).not.toHaveBeenCalled();
+
+      await agree();
+      await waitFor(() => expect(mount).toHaveBeenCalledTimes(1));
+
+      expect(consentCalls()[0][1]).toMatchObject({
+        body: JSON.stringify({ version: CONSENT_VERSION }),
+      });
+    });
+
+    it('links to the privacy notice, in a new tab', async () => {
+      usePhone();
+      backend.link = linkWithoutConsent({ privacyNoticeUrl: PRIVACY_NOTICE });
+      await openPage(`#t=${TOKEN}`);
+
+      const notice = await screen.findByRole('link', { name: 'How your data is handled' });
+
+      expect(notice).toHaveAttribute('href', PRIVACY_NOTICE);
+      expect(notice).toHaveAttribute('target', '_blank');
+      expect(notice).toHaveAttribute('rel', 'noopener noreferrer');
+    });
+
+    it('links to no privacy notice that is not an https address', async () => {
+      usePhone();
+      backend.link = linkWithoutConsent({ privacyNoticeUrl: 'javascript:alert(1)' });
+      await openPage(`#t=${TOKEN}`);
+
+      expect(await heading()).toHaveTextContent('Before you start');
+      expect(screen.queryByRole('link')).toBeNull();
+    });
+
+    it('asks on a desktop only once the person chose to stay on it', async () => {
+      backend.link = linkWithoutConsent();
+      await openPage(`#t=${TOKEN}`);
+
+      expect(await heading()).toHaveTextContent('Continue on your phone');
+
+      await fireEvent.click(screen.getByRole('button', { name: 'Continue on this device' }));
+
+      expect(await heading()).toHaveTextContent('Before you start');
+      expect(mount).not.toHaveBeenCalled();
+
+      await agree();
+      await waitFor(() => expect(mount).toHaveBeenCalledTimes(1));
+    });
+
+    it('starts no flow when the agreement could not be stored, and reads the link again', async () => {
+      usePhone();
+      backend.link = linkWithoutConsent();
+      backend.consent = () => json(409, {});
+      await openPage(`#t=${TOKEN}`);
+      await heading();
+      await agree();
+
+      expect(await heading()).toHaveTextContent("Can't connect");
+      expect(mount).not.toHaveBeenCalled();
+
+      // Finished on another device meanwhile.
+      backend.link = submittedLink;
+      await fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+
+      await waitFor(() =>
+        expect(screen.getByRole('heading')).toHaveTextContent('Photos submitted'),
+      );
+      expect(mount).not.toHaveBeenCalled();
+    });
+
+    it('shows a loader while the agreement is sent, so it cannot be sent twice', async () => {
+      usePhone();
+      backend.link = linkWithoutConsent();
+      await openPage(`#t=${TOKEN}`);
+      await heading();
+
+      const accept = screen.getByRole('button', { name: 'I agree, continue' });
+
+      await fireEvent.click(accept);
+
+      expect(screen.queryByRole('button')).toBeNull();
+      expect(screen.getByRole('status')).toBeInTheDocument();
+      await waitFor(() => expect(mount).toHaveBeenCalledTimes(1));
+      expect(consentCalls()).toHaveLength(1);
     });
   });
 

@@ -3,7 +3,8 @@ import { createReadStream, existsSync, readdirSync, readFileSync } from 'node:fs
 import { createRequire } from 'node:module';
 import { dirname, join, normalize } from 'node:path';
 import type { Plugin, UserConfig } from 'vite';
-import { defineConfig } from 'vite';
+import { defineConfig, loadEnv } from 'vite';
+import { buildContentSecurityPolicy } from './src/hosted/content-security-policy';
 
 const require = createRequire(import.meta.url);
 
@@ -50,11 +51,28 @@ const serveMediapipeWasm = (): Plugin => ({
   },
 });
 
+// Puts the page's Content-Security-Policy first into its <head>, ahead of anything it governs.
+const contentSecurityPolicy = (policy: string): Plugin => ({
+  name: 'content-security-policy',
+  transformIndexHtml: () => [
+    {
+      tag: 'meta',
+      attrs: { 'http-equiv': 'Content-Security-Policy', content: policy },
+      injectTo: 'head-prepend',
+    },
+  ],
+});
+
 // The verification page (index.html, src/hosted/): `vite -c vite.dev.config.ts` serves it for
 // development and `npm run build:hosted` builds the static files to deploy. vite.config.ts builds
 // the embeddable library instead.
-export default ({ mode }: { mode: UserConfig['mode'] }) => {
+export default ({ mode, command }: { mode: UserConfig['mode']; command: 'build' | 'serve' }) => {
   console.log('VITE', mode);
+
+  const policy = buildContentSecurityPolicy({
+    apiUrl: loadEnv(mode ?? 'development', __dirname, 'VITE_').VITE_KYC_API_URL,
+    dev: command === 'serve',
+  });
 
   // The page calls the backend on its own origin, so it works from any device that can open it.
   // Only the end-user API is passed on; the rest of the backend stays unreachable through here.
@@ -106,7 +124,7 @@ export default ({ mode }: { mode: UserConfig['mode'] }) => {
       reportCompressedSize: true,
       chunkSizeWarningLimit: 300,
     },
-    plugins: [svelte(), serveMediapipeWasm()],
+    plugins: [svelte(), serveMediapipeWasm(), contentSecurityPolicy(policy)],
     define: {
       __APP_VERSION__: JSON.stringify(process.env.npm_package_version),
     },

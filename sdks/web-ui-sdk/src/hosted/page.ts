@@ -7,8 +7,8 @@ import { currentStepId } from '../lib/contexts/app-state';
 import { configuration, Steps } from '../lib/contexts/configuration';
 import {
   getAuthorizationHeader,
-  getCurrentUserEndpoint,
-  getUploadFileEndpoint,
+  getConsentEndpoint,
+  getLinkStateEndpoint,
 } from '../lib/contexts/configuration/getters';
 import { currentLanguage, Languages } from '../lib/contexts/translation';
 import { t } from '../lib/contexts/translation/hooks';
@@ -16,7 +16,7 @@ import { isMobile } from '../lib/utils/is-mobile';
 import { FLOW_NAME, getFlowOptions } from './flow';
 import { hasAppHost, HostEvents, notifyHost } from './host-bridge';
 import { buildLink, takeLinkToken } from './link';
-import { getLinkState, LinkStates, TLinkState } from './link-state';
+import { getLinkStatus, IRetake, LinkStates, sendConsent, TLinkState } from './link-state';
 import LinkScreen from './LinkScreen.svelte';
 import { QR_MAX_BYTES } from './qr';
 
@@ -24,6 +24,11 @@ export const HANDOFF_POLL_MS = 4000;
 // How long a desktop keeps watching for the verification being finished on a phone.
 const HANDOFF_WATCH_MS = 30 * 60 * 1000;
 const TEXTS = 'link';
+/**
+ * Names the wording of the consent screen the person agreed to; the backend keeps it with the
+ * verification. Change it whenever the consent texts change.
+ */
+export const CONSENT_VERSION = '2026-12-11';
 
 type TNotice = 'submitted' | 'invalid' | 'expired' | 'unreachable' | 'upload-failed';
 
@@ -33,9 +38,10 @@ export interface IVerificationPageOptions {
   /** Base address of the backend's API, for example "/api/v1". */
   apiUrl: string;
   /**
-   * Where the last screen's button leads, for example a deep link back into the mobile app.
-   * It is fixed when the page is built: a return address taken from the link could send users
-   * anywhere.
+   * Where the last screen's button leads when the verification was created without a return
+   * address of its own, for example a deep link back into the mobile app. A verification's own
+   * return address comes from the backend, which accepts only addresses from its allow-list;
+   * it is never read from the link, which could send users anywhere.
    */
   returnUrl?: string;
   navigate?: (url: string) => void;
@@ -66,13 +72,32 @@ export const createVerificationPage = ({
   let destroyed = false;
   // Taken from the address once; "Try again" starts over with the same token.
   let token: string | null | undefined;
+  // The verification's own return address, as the backend last reported it.
+  let linkReturnUrl: string | undefined;
+  // What a reviewer asked to be photographed again, as the backend last reported it.
+  let linkRetake: IRetake[] | undefined;
+  // The person has read the request for new photos; it is shown once per visit.
+  let retakeSeen = false;
+  // Whether the person agreed to the photos being taken, as the backend last reported it.
+  let linkConsent = false;
+  let privacyNoticeUrl: string | undefined;
 
-  const readLinkState = () =>
-    getLinkState({
-      currentUserEndpoint: getCurrentUserEndpoint(),
-      documentsEndpoint: getUploadFileEndpoint(),
+  const readLinkState = async () => {
+    const status = await getLinkStatus({
+      linkStateEndpoint: getLinkStateEndpoint(),
       authorizationHeader: getAuthorizationHeader(),
     });
+
+    if (status.returnUrl) linkReturnUrl = status.returnUrl;
+    if (status.state === LinkStates.OPEN) {
+      linkRetake = status.retake;
+      // Agreeing to an earlier wording is not agreeing to this one.
+      linkConsent = status.consent === true && status.consentVersion === CONSENT_VERSION;
+      privacyNoticeUrl = status.privacyNoticeUrl;
+    }
+
+    return status.state;
+  };
 
   // Removes whatever the page is showing: one of its own screens, or the flow.
   const clear = () => {
@@ -135,8 +160,10 @@ export const createVerificationPage = ({
   const finish = () => {
     notifyHost(HostEvents.CLOSED);
 
-    if (returnUrl) {
-      navigate(returnUrl);
+    const target = linkReturnUrl ?? returnUrl;
+
+    if (target) {
+      navigate(target);
 
       return;
     }
@@ -162,6 +189,45 @@ export const createVerificationPage = ({
     notifyHost(HostEvents.LOADED);
   };
 
+  // Asked on the device that takes the photos, before the first one: what is done with them,
+  // and the person's agreement, which the backend needs before it accepts any photo.
+  const showConsent = () => {
+    const shown = showScreen({
+      title: t(TEXTS, 'consent-title'),
+      description: t(TEXTS, 'consent-description'),
+      linkUrl: privacyNoticeUrl,
+      linkLabel: t(TEXTS, 'consent-privacy'),
+      actionLabel: t(TEXTS, 'consent-accept'),
+    });
+
+    shown.$on('action', () => void agree());
+  };
+
+  const agree = async () => {
+    showLoader();
+
+    const agreeId = screenId;
+    const agreed = await sendConsent({
+      consentEndpoint: getConsentEndpoint(),
+      authorizationHeader: getAuthorizationHeader(),
+      version: CONSENT_VERSION,
+    });
+
+    if (destroyed || agreeId !== screenId) return;
+
+    // "Try again" reads the link again: it may have been finished on another device meanwhile.
+    if (!agreed) {
+      showNotice(LinkStates.UNREACHABLE);
+
+      return;
+    }
+
+    linkConsent = true;
+    startFlow();
+  };
+
+  const takePhotos = () => (linkConsent ? startFlow() : showConsent());
+
   // Shown on a desktop: the same link as a QR code. Meanwhile the page watches for the
   // verification being finished on the phone.
   const showHandoff = (link: string) => {
@@ -177,7 +243,7 @@ export const createVerificationPage = ({
     const handoffId = screenId;
     const watchUntil = Date.now() + HANDOFF_WATCH_MS;
 
-    shown.$on('action', startFlow);
+    shown.$on('action', takePhotos);
 
     const scheduleCheck = () => {
       checkTimer = window.setTimeout(() => void check(), HANDOFF_POLL_MS);
@@ -210,9 +276,32 @@ export const createVerificationPage = ({
     scheduleCheck();
   };
 
+  // Shown before anything else when a reviewer sent the verification back: why, in the
+  // reviewer's words if they left any, and a button that starts the photos over.
+  const showRetake = (token: string) => {
+    const reasons = [...new Set((linkRetake ?? []).map(({ reason }) => reason).filter(Boolean))];
+    const shown = showScreen({
+      title: t(TEXTS, 'retake-title'),
+      description: t(TEXTS, 'retake-description'),
+      note: reasons.length ? `${t(TEXTS, 'retake-reason')} ${reasons.join(' · ')}` : undefined,
+      actionLabel: t(TEXTS, 'retake-continue'),
+    });
+
+    shown.$on('action', () => {
+      retakeSeen = true;
+      openLink(token, LinkStates.OPEN);
+    });
+  };
+
   const openLink = (token: string, state: TLinkState) => {
     if (state !== LinkStates.OPEN) {
       showNotice(state);
+
+      return;
+    }
+
+    if (linkRetake && !retakeSeen) {
+      showRetake(token);
 
       return;
     }
@@ -221,7 +310,7 @@ export const createVerificationPage = ({
 
     // A link too long for the QR code cannot be handed to a phone.
     if (isHandheld() || new TextEncoder().encode(link).length > QR_MAX_BYTES) {
-      startFlow();
+      takePhotos();
 
       return;
     }

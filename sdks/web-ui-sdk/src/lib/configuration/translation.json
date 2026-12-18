@@ -271,7 +271,15 @@
       "unreachable-description": "Check your internet connection and try again.",
       "retry": "Try again",
       "upload-failed-title": "We couldn't send your photos",
-      "upload-failed-description": "Check your internet connection and try again. You'll need to take the photos again."
+      "upload-failed-description": "Check your internet connection and try again. You'll need to take the photos again.",
+      "retake-title": "New photos needed",
+      "retake-description": "We couldn't accept the photos you sent. Please take them again.",
+      "retake-reason": "Reviewer's note:",
+      "retake-continue": "Take new photos",
+      "consent-title": "Before you start",
+      "consent-description": "To check that you are the person on your ID, we will take photos of your ID and of your face, read your ID and compare your face with its photo. A reviewer may look at the photos. They are kept only as long as needed and then deleted.",
+      "consent-privacy": "How your data is handled",
+      "consent-accept": "I agree, continue"
     }
   },
   "es": {
@@ -480,7 +488,15 @@
       "unreachable-description": "Comprueba tu conexión a internet e inténtalo de nuevo.",
       "retry": "Reintentar",
       "upload-failed-title": "No pudimos enviar tus fotos",
-      "upload-failed-description": "Comprueba tu conexión a internet e inténtalo de nuevo. Tendrás que volver a tomar las fotos."
+      "upload-failed-description": "Comprueba tu conexión a internet e inténtalo de nuevo. Tendrás que volver a tomar las fotos.",
+      "retake-title": "Se necesitan fotos nuevas",
+      "retake-description": "No pudimos aceptar las fotos que enviaste. Tómalas de nuevo, por favor.",
+      "retake-reason": "Nota del revisor:",
+      "retake-continue": "Tomar fotos nuevas",
+      "consent-title": "Antes de empezar",
+      "consent-description": "Para comprobar que eres la persona de tu documento, tomaremos fotos de tu documento y de tu cara, leeremos tu documento y compararemos tu cara con su foto. Una persona del equipo de revisión puede ver las fotos. Solo se guardan el tiempo necesario y después se eliminan.",
+      "consent-privacy": "Cómo se tratan tus datos",
+      "consent-accept": "Acepto, continuar"
     }
   },
   "sw": {
@@ -735,7 +751,15 @@
       "unreachable-description": "Check your internet connection and try again.",
       "retry": "Try again",
       "upload-failed-title": "We couldn't send your photos",
-      "upload-failed-description": "Check your internet connection and try again. You'll need to take the photos again."
+      "upload-failed-description": "Check your internet connection and try again. You'll need to take the photos again.",
+      "retake-title": "New photos needed",
+      "retake-description": "We couldn't accept the photos you sent. Please take them again.",
+      "retake-reason": "Reviewer's note:",
+      "retake-continue": "Take new photos",
+      "consent-title": "Before you start",
+      "consent-description": "To check that you are the person on your ID, we will take photos of your ID and of your face, read your ID and compare your face with its photo. A reviewer may look at the photos. They are kept only as long as needed and then deleted.",
+      "consent-privacy": "How your data is handled",
+      "consent-accept": "I agree, continue"
     }
   },
   "fr": {
@@ -756,7 +780,15 @@
       "unreachable-description": "Vérifiez votre connexion internet et réessayez.",
       "retry": "Réessayer",
       "upload-failed-title": "Nous n'avons pas pu envoyer vos photos",
-      "upload-failed-description": "Vérifiez votre connexion internet et réessayez. Vous devrez reprendre les photos."
+      "upload-failed-description": "Vérifiez votre connexion internet et réessayez. Vous devrez reprendre les photos.",
+      "retake-title": "De nouvelles photos sont nécessaires",
+      "retake-description": "Nous n'avons pas pu accepter les photos envoyées. Veuillez les reprendre.",
+      "retake-reason": "Note du vérificateur :",
+      "retake-continue": "Reprendre les photos",
+      "consent-title": "Avant de commencer",
+      "consent-description": "Pour vérifier que vous êtes la personne figurant sur votre pièce d'identité, nous prendrons des photos de votre pièce et de votre visage, lirons votre pièce et comparerons votre visage à sa photo. Un vérificateur peut consulter les photos. Elles ne sont conservées que le temps nécessaire, puis supprimées.",
+      "consent-privacy": "Comment vos données sont traitées",
+      "consent-accept": "J'accepte, continuer"
     }
   }
 }

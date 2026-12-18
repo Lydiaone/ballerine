@@ -12,6 +12,9 @@
   export let qrLabel = '';
   /** A quieter line below the code. */
   export let note: string | undefined = undefined;
+  /** A page to read, opened in a new tab: an https address only. */
+  export let linkUrl: string | undefined = undefined;
+  export let linkLabel = '';
   export let actionLabel: string | undefined = undefined;
   /** Draws the action as a text link instead of the main button. */
   export let quietAction = false;
@@ -54,6 +57,9 @@
   {/if}
   {#if note}
     <p class="note">{note}</p>
+  {/if}
+  {#if linkUrl && linkLabel}
+    <a class="link" href={linkUrl} target="_blank" rel="noopener noreferrer">{linkLabel}</a>
   {/if}
   {#if actionLabel}
     <button type="button" class:quiet={quietAction} on:click={() => dispatch('action')}>
@@ -112,6 +118,18 @@
   .note {
     margin-top: 20px;
     font-size: 13px;
+  }
+
+  .link {
+    margin-top: 16px;
+    color: var(--gold);
+    font-size: 14px;
+    font-weight: 600;
+  }
+
+  .link:focus-visible {
+    outline: 2px solid var(--ink);
+    outline-offset: 2px;
   }
 
   button {

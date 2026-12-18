@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IStoreData } from '../../contexts/app-state';
 import { verifyDocuments } from './index';
-import { isSubmissionMarker, SUBMISSION_MARKER } from './submission-marker';
 
 const PHOTO = 'data:image/jpeg;base64,/9j/4AAQSkZJRg==';
 const realFetch = globalThis.fetch;
@@ -63,6 +62,7 @@ describe('sending the photos', () => {
   const answer = (request: IRequest) => {
     if (failing(request)) return json(500, {});
     if (request.path === '/user') return json(200, { id: 'end-user' });
+    if (request.path === '/submit') return json(200, { status: 'submitted', returnUrl: null });
     if (request.method === 'PATCH') return json(200, {});
     if (request.method === 'GET' && request.path === '/documents') return json(200, stored);
 
@@ -122,54 +122,49 @@ describe('sending the photos', () => {
     requests
       .filter(request => request.method !== 'GET')
       .map(request => [request.method, request.path, request.category].filter(Boolean).join(' '));
-  const markers = () => stored.filter(isSubmissionMarker);
+  const handedIn = () => writes().filter(write => write === 'POST /submit');
+  // An attempt that stores every photo and then fails to hand the verification in.
+  const sendWithoutHandingIn = async () => {
+    failing = request => request.path === '/submit';
+    await expect(verifyDocuments(submission)).rejects.toThrow(/Error completing/);
+    failing = () => false;
+    requests = [];
+  };
 
-  it('marks the submission as complete only after everything else is stored', async () => {
+  it('hands the verification in only after everything else is stored', async () => {
     await verifyDocuments(submission);
 
     expect(writes().slice(0, 2).sort()).toEqual([
       'POST /documents passport',
       'POST /documents selfie',
     ]);
-    expect(writes().slice(2)).toEqual([
-      'PATCH /sync/context',
-      `POST /documents ${SUBMISSION_MARKER.category}`,
-    ]);
-    expect(requests[requests.length - 1]).toMatchObject({
-      category: SUBMISSION_MARKER.category,
-      type: SUBMISSION_MARKER.type,
-    });
-    expect(stored.map(document => document.type).sort()).toEqual([
-      'complete',
-      'passport_front',
-      'selfie',
-    ]);
+    expect(writes().slice(2)).toEqual(['PATCH /sync/context', 'POST /submit']);
+    expect(stored.map(document => document.type).sort()).toEqual(['passport_front', 'selfie']);
   });
 
-  it('leaves the submission unmarked when a photo cannot be stored', async () => {
+  it('does not hand the verification in when a photo cannot be stored', async () => {
     failing = request => request.category === 'selfie';
 
     await expect(verifyDocuments(submission)).rejects.toThrow(/Error uploading/);
     expect(writes()).not.toContain('PATCH /sync/context');
-    expect(markers()).toEqual([]);
+    expect(handedIn()).toEqual([]);
   });
 
-  it('leaves the submission unmarked when the case cannot be updated', async () => {
+  it('does not hand the verification in when the case cannot be updated', async () => {
     failing = request => request.method === 'PATCH';
 
     await expect(verifyDocuments(submission)).rejects.toThrow(/Error patching/);
-    expect(markers()).toEqual([]);
+    expect(handedIn()).toEqual([]);
   });
 
-  it('fails when the marker cannot be stored', async () => {
-    failing = request => request.category === SUBMISSION_MARKER.category;
+  it('fails when the verification cannot be handed in', async () => {
+    failing = request => request.path === '/submit';
 
     await expect(verifyDocuments(submission)).rejects.toThrow(/Error completing/);
   });
 
-  it('replaces the photos and keeps the one marker when everything is sent again', async () => {
-    await verifyDocuments(submission);
-    requests = [];
+  it('replaces the photos when everything is sent again', async () => {
+    await sendWithoutHandingIn();
 
     await expect(verifyDocuments(submission)).resolves.toMatch(/^file-of-document-/);
 
@@ -178,12 +173,12 @@ describe('sending the photos', () => {
         .filter(write => write.startsWith('PUT'))
         .sort(),
     ).toEqual(['PUT /documents/document-1', 'PUT /documents/document-2']);
-    expect(stored).toHaveLength(3);
-    expect(markers()).toHaveLength(1);
+    expect(stored).toHaveLength(2);
+    expect(handedIn()).toHaveLength(1);
   });
 
   it('uses the new file when replacing a photo stores it as a new document', async () => {
-    await verifyDocuments(submission);
+    await sendWithoutHandingIn();
     replacingCreatesDocument = true;
 
     await expect(verifyDocuments(submission)).resolves.toMatch(/^file-of-document-\d-replaced$/);
@@ -191,38 +186,26 @@ describe('sending the photos', () => {
 
   describe('for a person who was verified before', () => {
     beforeEach(() => {
-      heldByEarlierCase = ['selfie/selfie', 'passport/passport_front', 'submission/complete'];
+      heldByEarlierCase = ['selfie/selfie', 'passport/passport_front'];
     });
 
-    it('stores the photos and the marker in this case', async () => {
+    it('stores the photos in this case under types of its own', async () => {
       await expect(verifyDocuments(submission)).resolves.toMatch(/^file-of-document-/);
 
       expect(stored.map(document => document.type.replace(/@.+$/, '@')).sort()).toEqual([
-        'complete@',
         'passport_front@',
         'selfie@',
       ]);
-      // The page reads "submitted" from this case's own marker.
-      expect(markers()).toHaveLength(1);
       // Nothing of the earlier case is replaced.
       expect(writes().filter(write => write.startsWith('PUT'))).toEqual([]);
-    });
-
-    it('does not report the submission as complete when the marker cannot be stored here', async () => {
-      failing = request =>
-        request.category === SUBMISSION_MARKER.category && Boolean(request.type?.includes('@'));
-
-      await expect(verifyDocuments(submission)).rejects.toThrow(/Error completing/);
-      expect(markers()).toEqual([]);
+      expect(handedIn()).toHaveLength(1);
     });
 
     it('reuses what it stored when everything is sent again', async () => {
-      await verifyDocuments(submission);
-      requests = [];
+      await sendWithoutHandingIn();
       await verifyDocuments(submission);
 
-      expect(stored).toHaveLength(3);
-      expect(markers()).toHaveLength(1);
+      expect(stored).toHaveLength(2);
       expect(writes().filter(write => write.startsWith('PUT'))).toHaveLength(2);
     });
   });

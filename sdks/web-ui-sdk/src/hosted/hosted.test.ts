@@ -1,5 +1,4 @@
 import { describe, expect, it, vi } from 'vitest';
-import { SUBMISSION_MARKER } from '../lib/services/http/submission-marker';
 import {
   hasAppHost,
   HostEvents,
@@ -8,8 +7,9 @@ import {
   notifyHost,
 } from './host-bridge';
 import { buildLink, ILinkBrowser, readLinkToken, takeLinkToken } from './link';
-import { getLinkState, LinkStates } from './link-state';
+import { getLinkStatus, LinkStates, sendConsent, toSafeReturnUrl } from './link-state';
 import { encodeQr, qrPath, QR_MAX_BYTES } from './qr';
+import { buildContentSecurityPolicy } from './content-security-policy';
 
 const TOKEN = 'da319555-bc61-4761-9a12-1092bbe182cf';
 
@@ -148,76 +148,187 @@ describe('taking the token out of the address', () => {
 
 describe('link state', () => {
   const request = {
-    currentUserEndpoint: '/api/v1/collection-flow/user',
-    documentsEndpoint: '/api/v1/collection-flow/documents',
+    linkStateEndpoint: '/api/v1/collection-flow/link',
     authorizationHeader: `Bearer ${TOKEN}`,
   };
   const json = (status: number, body: unknown) =>
     new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
-  const backend = (user: Response, documents?: Response) =>
-    vi.fn((url: RequestInfo | URL) =>
-      Promise.resolve(String(url).endsWith('/user') ? user : (documents as Response)),
-    );
+  const backend = (answer: Response) => vi.fn(() => Promise.resolve(answer));
+  const stateFrom = async (answer: Response) =>
+    (await getLinkStatus({ ...request, fetchFn: backend(answer) })).state;
 
-  it('is open when nothing was uploaded', async () => {
-    const fetchFn = backend(json(200, { id: 'user' }), json(200, []));
+  it('is open while the verification has not been handed in', async () => {
+    const fetchFn = backend(json(200, { state: 'open', returnUrl: null }));
 
-    expect(await getLinkState({ ...request, fetchFn })).toBe(LinkStates.OPEN);
-    expect(fetchFn).toHaveBeenCalledWith(request.currentUserEndpoint, {
+    expect(await getLinkStatus({ ...request, fetchFn })).toEqual({
+      state: LinkStates.OPEN,
+      returnUrl: undefined,
+      consent: false,
+    });
+    expect(fetchFn).toHaveBeenCalledWith(request.linkStateEndpoint, {
       headers: { Authorization: request.authorizationHeader },
+      cache: 'no-store',
     });
   });
 
-  it('stays open however many photos are stored, until the flow has finished', async () => {
-    const allPhotos = backend(
-      json(200, {}),
-      json(200, [
-        { category: 'selfie', type: 'selfie' },
-        { category: 'id_card', type: 'id_card_front' },
-        { category: 'id_card', type: 'id_card_back' },
-      ]),
-    );
-    const lookalike = backend(
-      json(200, {}),
-      json(200, [
-        { category: SUBMISSION_MARKER.category, type: 'other' },
-        { category: 'other', type: SUBMISSION_MARKER.type },
-      ]),
-    );
-
-    expect(await getLinkState({ ...request, fetchFn: allPhotos })).toBe(LinkStates.OPEN);
-    expect(await getLinkState({ ...request, fetchFn: lookalike })).toBe(LinkStates.OPEN);
+  it('is submitted once the verification was handed in through the link', async () => {
+    expect(await stateFrom(json(200, { state: 'submitted' }))).toBe(LinkStates.SUBMITTED);
   });
 
-  it('is submitted once the flow has stored its marker', async () => {
-    const fetchFn = backend(
-      json(200, {}),
-      json(200, [{ category: 'selfie', type: 'selfie' }, { ...SUBMISSION_MARKER }]),
-    );
+  it('passes on the return address of the verification', async () => {
+    const fetchFn = backend(json(200, { state: 'open', returnUrl: 'myapp://kyc/done' }));
 
-    expect(await getLinkState({ ...request, fetchFn })).toBe(LinkStates.SUBMITTED);
+    expect((await getLinkStatus({ ...request, fetchFn })).returnUrl).toBe('myapp://kyc/done');
   });
 
   it('tells an expired token from an unknown one', async () => {
-    const expired = backend(json(401, { message: 'Token has expired' }));
-    const unknown = backend(json(401, { message: 'Unauthorized' }));
-    const noBody = backend(new Response('', { status: 401 }));
-
-    expect(await getLinkState({ ...request, fetchFn: expired })).toBe(LinkStates.EXPIRED);
-    expect(await getLinkState({ ...request, fetchFn: unknown })).toBe(LinkStates.INVALID);
-    expect(await getLinkState({ ...request, fetchFn: noBody })).toBe(LinkStates.INVALID);
+    expect(await stateFrom(json(401, { message: 'Token has expired' }))).toBe(LinkStates.EXPIRED);
+    expect(await stateFrom(json(401, { message: 'Unauthorized' }))).toBe(LinkStates.INVALID);
+    expect(await stateFrom(new Response('', { status: 401 }))).toBe(LinkStates.INVALID);
   });
 
   it('is unreachable on a server error or a failed request, never invalid', async () => {
-    const serverError = backend(json(500, {}));
-    const documentsError = backend(json(200, {}), json(502, {}));
     const offline = vi.fn(() => Promise.reject(new TypeError('Failed to fetch')));
 
-    expect(await getLinkState({ ...request, fetchFn: serverError })).toBe(LinkStates.UNREACHABLE);
-    expect(await getLinkState({ ...request, fetchFn: documentsError })).toBe(
+    expect(await stateFrom(json(500, {}))).toBe(LinkStates.UNREACHABLE);
+    expect(await stateFrom(json(404, {}))).toBe(LinkStates.UNREACHABLE);
+    expect((await getLinkStatus({ ...request, fetchFn: offline })).state).toBe(
       LinkStates.UNREACHABLE,
     );
-    expect(await getLinkState({ ...request, fetchFn: offline })).toBe(LinkStates.UNREACHABLE);
+  });
+
+  it('passes on what a reviewer asked to be photographed again', async () => {
+    const retake = [
+      { document: 'passport', reason: '  Blurry image ' },
+      { document: 'id_card', reason: null },
+      { document: 'voter_id', reason: 'x'.repeat(500) },
+      { document: 'drivers_license', reason: 'new\nline\u202ereversed\u202c' },
+      { reason: 'no document' },
+      'not an entry',
+      null,
+    ];
+    const status = await getLinkStatus({
+      ...request,
+      fetchFn: backend(json(200, { state: 'open', retake })),
+    });
+
+    expect(status.retake).toEqual([
+      { document: 'passport', reason: 'Blurry image' },
+      { document: 'id_card' },
+      { document: 'voter_id', reason: 'x'.repeat(300) },
+      { document: 'drivers_license', reason: 'new line reversed' },
+    ]);
+  });
+
+  it('reports no retake request when there is none or the link is used up', async () => {
+    const retake = [{ document: 'passport', reason: 'Blurry image' }];
+    const retakeFrom = async (body: unknown) =>
+      (await getLinkStatus({ ...request, fetchFn: backend(json(200, body)) })).retake;
+
+    expect(await retakeFrom({ state: 'open' })).toBeUndefined();
+    expect(await retakeFrom({ state: 'open', retake: [] })).toBeUndefined();
+    expect(await retakeFrom({ state: 'open', retake: 'passport' })).toBeUndefined();
+    expect(await retakeFrom({ state: 'submitted', retake })).toBeUndefined();
+  });
+
+  it('passes on whether the person agreed, for an open link only', async () => {
+    const consentFrom = async (body: unknown) =>
+      (await getLinkStatus({ ...request, fetchFn: backend(json(200, body)) })).consent;
+
+    expect(await consentFrom({ state: 'open', consent: true })).toBe(true);
+    expect(await consentFrom({ state: 'open', consent: 'yes' })).toBe(false);
+    expect(await consentFrom({ state: 'open' })).toBe(false);
+    expect(await consentFrom({ state: 'submitted', consent: true })).toBeUndefined();
+  });
+
+  it('passes on the wording the person agreed to, only with their consent', async () => {
+    const versionFrom = async (body: unknown) =>
+      (await getLinkStatus({ ...request, fetchFn: backend(json(200, body)) })).consentVersion;
+
+    expect(await versionFrom({ state: 'open', consent: true, consentVersion: '2026-12-11' })).toBe(
+      '2026-12-11',
+    );
+    expect(await versionFrom({ state: 'open', consent: false, consentVersion: '2026-12-11' })).toBe(
+      undefined,
+    );
+    expect(await versionFrom({ state: 'open', consent: true, consentVersion: 7 })).toBeUndefined();
+  });
+
+  it('passes on an https privacy notice address only', async () => {
+    const noticeFrom = async (privacyNoticeUrl: unknown) =>
+      (
+        await getLinkStatus({
+          ...request,
+          fetchFn: backend(json(200, { state: 'open', privacyNoticeUrl })),
+        })
+      ).privacyNoticeUrl;
+
+    expect(await noticeFrom('https://example.com/privacy')).toBe('https://example.com/privacy');
+    expect(await noticeFrom('http://example.com/privacy')).toBeUndefined();
+    expect(await noticeFrom('javascript:alert(1)')).toBeUndefined();
+    expect(await noticeFrom('/privacy')).toBeUndefined();
+    expect(await noticeFrom(42)).toBeUndefined();
+  });
+
+  it('is unreachable when the answer names no state the page knows', async () => {
+    expect(await stateFrom(json(200, {}))).toBe(LinkStates.UNREACHABLE);
+    expect(await stateFrom(json(200, { state: 'invalid' }))).toBe(LinkStates.UNREACHABLE);
+    expect(await stateFrom(new Response('<html>', { status: 200 }))).toBe(LinkStates.UNREACHABLE);
+  });
+});
+
+describe('consent', () => {
+  const send = (fetchFn: ReturnType<typeof vi.fn>) =>
+    sendConsent({
+      consentEndpoint: '/api/v1/collection-flow/consent',
+      authorizationHeader: `Bearer ${TOKEN}`,
+      version: '2026-12-11',
+      fetchFn: fetchFn as unknown as typeof fetch,
+    });
+
+  it('sends the version the person agreed to, with the token in the header', async () => {
+    const fetchFn = vi.fn(() => Promise.resolve(new Response(null, { status: 204 })));
+
+    expect(await send(fetchFn)).toBe(true);
+    expect(fetchFn).toHaveBeenCalledWith('/api/v1/collection-flow/consent', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${TOKEN}`, 'Content-Type': 'application/json' },
+      body: '{"version":"2026-12-11"}',
+    });
+  });
+
+  it('reports a refused or failed request as not stored', async () => {
+    expect(await send(vi.fn(() => Promise.resolve(new Response('{}', { status: 409 }))))).toBe(
+      false,
+    );
+    expect(await send(vi.fn(() => Promise.reject(new TypeError('offline'))))).toBe(false);
+  });
+});
+
+describe('return address', () => {
+  it.each(['https://app.example.com/done', 'myapp://kyc/done', 'myapp:done'])(
+    'keeps %s',
+    address => {
+      expect(toSafeReturnUrl(address)).toBe(address);
+    },
+  );
+
+  it.each([
+    'javascript:alert(1)',
+    'JavaScript:alert(1)',
+    ' javascript:alert(1)',
+    'data:text/html,<script>alert(1)</script>',
+    'vbscript:msgbox(1)',
+    'file:///etc/passwd',
+    'blob:https://app.example.com/1',
+    '/relative',
+    '//other.example',
+    '',
+    null,
+    undefined,
+    42,
+  ])('drops %p', address => {
+    expect(toSafeReturnUrl(address)).toBeUndefined();
   });
 });
 
@@ -385,5 +496,58 @@ describe('QR code', () => {
 
     expect(qrPath(modules, 4)).toBe('M4 4h1v1h-1zM5 5h1v1h-1z');
     expect(qrPath(modules, 0)).toBe('M0 0h1v1h-1zM1 1h1v1h-1z');
+  });
+});
+
+describe('content security policy', () => {
+  const directive = (policy: string, name: string) =>
+    policy
+      .split('; ')
+      .find(entry => entry.startsWith(`${name} `))
+      ?.split(' ')
+      .slice(1);
+
+  it('lets the page reach nothing but its own origin', () => {
+    const policy = buildContentSecurityPolicy({});
+
+    expect(directive(policy, 'default-src')).toEqual(["'none'"]);
+    expect(directive(policy, 'connect-src')).toEqual(["'self'"]);
+    expect(directive(policy, 'script-src')).toEqual(["'self'", "'wasm-unsafe-eval'"]);
+    expect(directive(policy, 'font-src')).toEqual(["'self'"]);
+    expect(directive(policy, 'form-action')).toEqual(["'none'"]);
+    expect(directive(policy, 'base-uri')).toEqual(["'none'"]);
+    expect(policy).not.toMatch(/https?:|\*|'unsafe-eval'/);
+  });
+
+  it('adds a backend on another origin, and only its origin', () => {
+    const policy = buildContentSecurityPolicy({ apiUrl: 'https://api.example.com/api/v1' });
+
+    expect(directive(policy, 'connect-src')).toEqual(["'self'", 'https://api.example.com']);
+    expect(buildContentSecurityPolicy({ apiUrl: '/api/v1' })).toBe(buildContentSecurityPolicy({}));
+  });
+
+  it('refuses a backend address that is not http(s)', () => {
+    expect(() => buildContentSecurityPolicy({ apiUrl: 'javascript:alert(1)' })).toThrow();
+  });
+
+  it('is not broken by code that compiles text into code as it loads', () => {
+    // @ballerine/common compiles a JSON schema with new Function when it is imported; the policy
+    // forbids that, and the page would not start.
+    const sources = import.meta.glob('../**/*.{ts,svelte}', { as: 'raw', eager: true });
+    const importers = Object.entries(sources)
+      .filter(([path]) => !/\.(test|spec)\.ts$/.test(path))
+      .filter(([, source]) => /from ['"]@ballerine\/common['"]/.test(source))
+      .map(([path]) => path);
+
+    expect(Object.keys(sources).length).toBeGreaterThan(50);
+    expect(importers).toEqual([]);
+  });
+
+  it("lets the development server's page reload itself", () => {
+    expect(directive(buildContentSecurityPolicy({ dev: true }), 'connect-src')).toEqual([
+      "'self'",
+      'ws:',
+      'wss:',
+    ]);
   });
 });

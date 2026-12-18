@@ -139,3 +139,21 @@ def test_the_service_refuses_to_start_without_a_token(monkeypatch):
     with pytest.raises(RuntimeError):
         with TestClient(main.app):
             pass
+
+
+def test_an_unexpected_error_is_answered_and_logged_by_its_kind_only(client, portrait, monkeypatch, caplog):
+    import app.main as main
+
+    def fail(*_args, **_kwargs):
+        raise ValueError("decoded text: ERIKSSON ANNA MARIA L898902C3")
+
+    monkeypatch.setattr(main, "read_document", fail)
+    with caplog.at_level("ERROR"):
+        response = client.post(
+            "/v1/documents/read", files={"image": ("a.jpg", jpeg(portrait), "image/jpeg")}, headers=AUTH
+        )
+
+    assert response.status_code == 500
+    assert response.json() == {"detail": "Internal error."}
+    assert "ValueError" in caplog.text
+    assert "ERIKSSON" not in caplog.text and "ERIKSSON" not in response.text

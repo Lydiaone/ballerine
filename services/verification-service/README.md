@@ -46,6 +46,29 @@ to the person being verified: it would let an attacker tune their attempts.
 - Older AAMVA barcode versions (before version 4) store names differently and are not parsed
   fully.
 
+## Measuring it on your own photos
+
+`app/measure.py` runs a folder of test photos through the face match and the document reader
+and reports how often each is wrong: same person not matched, different people matched, at
+every threshold, and how many documents were read correctly. Use it to choose
+`FACE_PASS_THRESHOLD` and `FACE_REVIEW_THRESHOLD` before setting
+`FACE_THRESHOLDS_CALIBRATED=true`.
+
+One folder per person, holding `document.jpg` (and `document_back.jpg`), one or more
+`selfie*.jpg`, and optionally `expected.json` with what the document says (`surname`,
+`givenNames`, `birthDate`, `expiryDate`, `documentNumber`, `sex`, `nationality`,
+`issuingCountry`).
+
+```sh
+docker run --rm --network none -v /path/to/photos:/data:ro lydia-verification:local \
+  python -m app.measure /data --target-fmr 0.001
+```
+
+The container has no network; the photos are mounted read-only and nothing is kept. The report
+offers thresholds only when the set is large enough to back the target: showing that different
+people are matched in at most 1 of 1,000 comparisons takes about 3,000 such comparisons without
+a false match, which is what about 60 people give (each selfie against every other document).
+
 ## Licences
 
 Everything shipped is permissively licensed. Three things to keep that way:

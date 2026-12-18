@@ -5,6 +5,7 @@ Uploads over 1 MB pass through a temporary file under /tmp while a request is ha
 must be a memory-backed tmpfs (see README).
 """
 import hmac
+import logging
 from contextlib import asynccontextmanager
 from typing import Optional
 
@@ -62,7 +63,42 @@ app = FastAPI(
     # Two images and the multipart framing; larger bodies are refused with 413.
     max_body_size=2 * settings.max_image_bytes + 64 * 1024,
 )
+class ErrorMiddleware:
+    """Answers an unexpected error with 500 and logs only what kind of error it was.
+
+    The default handler logs the whole traceback, and a library's message can quote what it
+    decoded from a document.
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+
+        started = False
+
+        async def tracking_send(message):
+            nonlocal started
+            if message["type"] == "http.response.start":
+                started = True
+            await send(message)
+
+        try:
+            await self.app(scope, receive, tracking_send)
+        except Exception as error:  # noqa: BLE001 - any error ends here, by its kind only
+            logging.getLogger("verification").error(
+                "Request failed: %s", type(error).__name__
+            )
+            if not started:
+                response = JSONResponse({"detail": "Internal error."}, status_code=500)
+                await response(scope, receive, send)
+
+
 app.add_middleware(TokenMiddleware)
+# Added last, so it is outside the others and sees every error.
+app.add_middleware(ErrorMiddleware)
 
 
 def _image(upload: UploadFile, field: str):

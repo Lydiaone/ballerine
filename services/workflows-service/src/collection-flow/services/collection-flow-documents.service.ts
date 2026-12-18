@@ -1,4 +1,5 @@
 import { DocumentRepository } from '@/document/document.repository';
+import { deleteStoredFile } from '@/collection-flow/verification/erasure/stored-file';
 import { DocumentService } from '@/document/document.service';
 import { TProjectId } from '@/types';
 import {
@@ -26,23 +27,27 @@ import { CollectionFlowDocumentModel } from '../models/collection-flow-document.
 import { CollectionFlowFileModel } from '../models/collection-flow-file.model';
 import { validate } from 'class-validator';
 import { AppLoggerService } from '@/common/app-logger/app-logger.service';
-import { isObject, StateTag } from '@ballerine/common';
+import { isObject } from '@ballerine/common';
 import { DocumentFileRepository } from '@/document-file/document-file.repository';
 import { CreateDocumentFileSchema } from '@/document-file/dtos/document-file.dto';
 import { Static } from '@sinclair/typebox';
 import {
+  assertDescribedDocuments,
   getDecidedFileIds,
   mergeSubmittedDocuments,
   toSubmittedDocuments,
 } from '../submitted-documents';
 import { isKybCollectionFlowEnabled } from '../kyb-collection-flow.guard';
+import { toCheckedUpload } from '../uploaded-file';
+import { CONSENT_MISSING_MESSAGE, getConsent } from '../verification/consent';
+import { AWAITING_USER_STATES, KYC_LINK_WORKFLOW_NAME } from '../verification/verification.consts';
 
 // Uploads, not the documents a case lists: each photo is an upload, and so is each retake a
 // reviewer asked for. Enough for a verification and a few rounds of retakes.
 const MAX_CASE_UPLOADS = 30;
 
 /** What the rules below need to know about a case. */
-type TCase = Pick<WorkflowRuntimeData, 'status' | 'tags' | 'context'>;
+type TCase = Pick<WorkflowRuntimeData, 'status' | 'state' | 'context'>;
 
 @Injectable()
 export class CollectionFlowDocumentsService {
@@ -104,19 +109,21 @@ export class CollectionFlowDocumentsService {
   }
 
   /**
-   * Outside the KYB flow a case that is closed or decided takes no more changes from the end
-   * user: what a decision was made on stays as it was. (The KYB flow closes a case while it waits
-   * for new documents, so there the case stays open to them.)
+   * Outside the KYB flow a case takes changes from the end user only while it waits for them:
+   * before they hand it in, and when a reviewer asked for new photos. While it is being reviewed
+   * and after a decision, what is looked at or was decided on stays as it is. (The KYB flow
+   * closes a case while it waits for new documents, so there the case stays open to them.)
    */
-  private assertOpenToEndUser({ status, tags }: Pick<TCase, 'status' | 'tags'>) {
+  private assertOpenToEndUser({ status, state }: Pick<TCase, 'status' | 'state'>) {
     if (isKybCollectionFlowEnabled()) return;
 
-    const isDecided =
-      Array.isArray(tags) &&
-      tags.some(tag => tag === StateTag.APPROVED || tag === StateTag.REJECTED);
-
-    if (status !== WorkflowRuntimeDataStatus.active || isDecided) {
-      throw new ConflictException('This case is closed and can no longer be changed.');
+    if (
+      status !== WorkflowRuntimeDataStatus.active ||
+      !AWAITING_USER_STATES.includes(state ?? '')
+    ) {
+      throw new ConflictException(
+        'This case does not wait for the person and can no longer be changed.',
+      );
     }
   }
 
@@ -124,7 +131,14 @@ export class CollectionFlowDocumentsService {
   private async getCase(workflowId: string, projectId: TProjectId) {
     const workflow = await this.prismaService.workflowRuntimeData.findFirst({
       where: { id: workflowId, projectId },
-      select: { endUserId: true, businessId: true, status: true, tags: true, context: true },
+      select: {
+        endUserId: true,
+        businessId: true,
+        status: true,
+        state: true,
+        context: true,
+        workflowDefinition: { select: { name: true } },
+      },
     });
 
     if (!workflow) {
@@ -134,6 +148,16 @@ export class CollectionFlowDocumentsService {
     this.assertOpenToEndUser(workflow);
 
     return workflow;
+  }
+
+  /** A verification takes photos only once the person has agreed to it. */
+  private assertConsent(workflow: { context: unknown; workflowDefinition?: { name: string } }) {
+    if (
+      workflow.workflowDefinition?.name === KYC_LINK_WORKFLOW_NAME &&
+      !getConsent(workflow.context)
+    ) {
+      throw new ForbiddenException(CONSENT_MISSING_MESSAGE);
+    }
   }
 
   /**
@@ -166,6 +190,14 @@ export class CollectionFlowDocumentsService {
       ),
     );
     const submitted = toSubmittedDocuments(context, caseFileIds);
+    const workflow = await transaction.workflowRuntimeData.findFirst({
+      where: { id: lockedCase.id, projectId },
+      select: { workflowDefinition: { select: { name: true, documentsSchema: true } } },
+    });
+
+    if (workflow?.workflowDefinition.name === KYC_LINK_WORKFLOW_NAME) {
+      assertDescribedDocuments(submitted.documents, workflow.workflowDefinition.documentsSchema);
+    }
 
     return {
       documents: mergeSubmittedDocuments(
@@ -222,71 +254,118 @@ export class CollectionFlowDocumentsService {
       throw new ForbiddenException('A document can only be added for the case it belongs to.');
     }
 
-    return beginTransactionIfNotExist(async transaction => {
-      // One document of a category and type per case: a person verified a second time uploads
-      // the same kinds of document again.
-      const isDocumentUnique = await this.documentService.checkDocumentUniqueness(
-        {
-          category: data.category,
-          type: data.type,
-          businessId: data.businessId,
-          endUserId: data.endUserId,
-          version: 1,
-          workflowRuntimeDataId: workflowId,
-        },
-        [projectId],
-        transaction,
-      );
+    this.assertConsent(owner);
 
-      if (!isDocumentUnique) {
-        this.appLogger.error(
-          `Document with following data already exists: ${JSON.stringify({
+    if (!isKybCollectionFlowEnabled()) file = await toCheckedUpload(file);
+
+    const storedFileIds: string[] = [];
+
+    return this.removingStoredFilesOnFailure(storedFileIds, projectId, () =>
+      beginTransactionIfNotExist(async transaction => {
+        // One document of a category and type per case: a person verified a second time uploads
+        // the same kinds of document again.
+        const isDocumentUnique = await this.documentService.checkDocumentUniqueness(
+          {
             category: data.category,
             type: data.type,
             businessId: data.businessId,
             endUserId: data.endUserId,
             version: 1,
-          })}`,
-        );
-
-        throw new ConflictException(
-          `Document with provided data already exists. Please update the existing document instead.`,
-        );
-      }
-
-      const document = await this.documentService.create(
-        {
-          type: data.type,
-          category: data.category,
-          issuingVersion: data.issuingVersion,
-          issuingCountry: data.issuingCountry,
-          workflowRuntimeDataId: workflowId,
-          version: 1,
-          status: DocumentStatus.provided,
-          comment: undefined,
-          properties: {},
-          metadata: {
-            type: data.documentType,
-            variant: data.documentVariant,
-            page: Number(data.page),
+            workflowRuntimeDataId: workflowId,
           },
-          endUserId: data.endUserId,
-          businessId: data.businessId,
-          file,
-          projectId,
-        },
-        {} as Prisma.DocumentCreateArgs,
-        transaction,
-      );
+          [projectId],
+          transaction,
+        );
 
-      if (!document) {
-        throw new InternalServerErrorException('Failed to create document');
+        if (!isDocumentUnique) {
+          this.appLogger.error(
+            `Document with following data already exists: ${JSON.stringify({
+              category: data.category,
+              type: data.type,
+              businessId: data.businessId,
+              endUserId: data.endUserId,
+              version: 1,
+            })}`,
+          );
+
+          throw new ConflictException(
+            `Document with provided data already exists. Please update the existing document instead.`,
+          );
+        }
+
+        const document = await this.documentService.create(
+          {
+            type: data.type,
+            category: data.category,
+            issuingVersion: data.issuingVersion,
+            issuingCountry: data.issuingCountry,
+            workflowRuntimeDataId: workflowId,
+            version: 1,
+            status: DocumentStatus.provided,
+            comment: undefined,
+            properties: {},
+            metadata: {
+              type: data.documentType,
+              variant: data.documentVariant,
+              page: Number(data.page),
+            },
+            endUserId: data.endUserId,
+            businessId: data.businessId,
+            file,
+            projectId,
+          },
+          {} as Prisma.DocumentCreateArgs,
+          transaction,
+          storedFileIds,
+        );
+
+        if (!document) {
+          throw new InternalServerErrorException('Failed to create document');
+        }
+
+        const serializedDocument = await this.serializeDocument(document);
+
+        return serializedDocument;
+      }),
+    );
+  }
+
+  /**
+   * Runs an upload, and should it fail once its photo is stored, removes the photo and its
+   * record again: they are written outside the upload's transaction, and would otherwise stay
+   * behind, kept under a document that was never added, where deleting the case cannot find them.
+   */
+  private async removingStoredFilesOnFailure<T>(
+    storedFileIds: string[],
+    projectId: TProjectId,
+    upload: () => Promise<T>,
+  ) {
+    try {
+      return await upload();
+    } catch (error) {
+      if (storedFileIds.length) {
+        const files = await this.prismaService.file
+          .findMany({
+            where: { id: { in: storedFileIds }, projectId },
+            select: { id: true, fileNameOnDisk: true, fileNameInBucket: true },
+          })
+          .catch(() => []);
+
+        for (const file of files) {
+          try {
+            await deleteStoredFile(file);
+            await this.prismaService.file.delete({ where: { id: file.id } });
+          } catch (cleanupError) {
+            this.appLogger.error('A photo of a failed upload could not be removed', {
+              fileId: file.id,
+              error: cleanupError instanceof Error ? cleanupError.name : 'unknown',
+            });
+          }
+        }
       }
 
-      const serializedDocument = await this.serializeDocument(document);
-
-      return serializedDocument;
-    });
+      throw error;
+    }
   }
 
   async reuploadDocument({
@@ -295,7 +374,8 @@ export class CollectionFlowDocumentsService {
     metadata,
     workflowId,
     projectId,
-    transaction = this.prismaService,
+    // None by default: the work below then runs in a transaction of its own.
+    transaction,
   }: {
     documentId: string;
     file: Express.Multer.File;
@@ -310,126 +390,143 @@ export class CollectionFlowDocumentsService {
       transaction,
     });
 
-    return beginTransactionIfNotExist(async transaction => {
-      const document = await this.findCaseDocument(documentId, workflowId, projectId);
+    const storedFileIds: string[] = [];
 
-      if (!isKybCollectionFlowEnabled()) {
-        // A photo a reviewer approved or rejected stays the photo they saw.
-        const workflow = await this.getCase(workflowId, projectId);
-        const decidedFileIds = getDecidedFileIds(
-          (workflow.context as { documents?: unknown } | null)?.documents,
-        );
-        const isDecided =
-          document.decision === DocumentDecision.approved ||
-          document.decision === DocumentDecision.rejected ||
-          (document as unknown as { files: Array<{ fileId: string }> }).files.some(file =>
-            decidedFileIds.has(file.fileId),
+    return this.removingStoredFilesOnFailure(storedFileIds, projectId, () =>
+      beginTransactionIfNotExist(async transaction => {
+        // Held until the new photo is in: deleting the case waits for it, and a photo that comes
+        // after the case was deleted finds no case.
+        const locked = await transaction.$queryRaw<Array<{ id: string }>>`
+          SELECT id FROM "WorkflowRuntimeData" WHERE id = ${workflowId} FOR SHARE`;
+
+        if (!locked.length) throw new NotFoundException('Case not found');
+
+        const document = await this.findCaseDocument(documentId, workflowId, projectId);
+
+        if (!isKybCollectionFlowEnabled()) {
+          // A photo a reviewer approved or rejected stays the photo they saw.
+          const workflow = await this.getCase(workflowId, projectId);
+          const decidedFileIds = getDecidedFileIds(
+            (workflow.context as { documents?: unknown } | null)?.documents,
           );
+          const isDecided =
+            document.decision === DocumentDecision.approved ||
+            document.decision === DocumentDecision.rejected ||
+            (document as unknown as { files: Array<{ fileId: string }> }).files.some(file =>
+              decidedFileIds.has(file.fileId),
+            );
 
-        if (isDecided) {
-          throw new ConflictException(
-            `The document ${documentId} has been reviewed and can no longer be changed.`,
-          );
-        }
-      }
+          if (isDecided) {
+            throw new ConflictException(
+              `The document ${documentId} has been reviewed and can no longer be changed.`,
+            );
+          }
 
-      const latestDocument = await this.getLatestDocumentVersion(
-        {
-          type: document.type,
-          category: document.category,
-          endUserId: document.endUserId!,
-          businessId: document.businessId!,
-          workflowRuntimeDataId: workflowId,
-        },
-        projectId,
-        transaction,
-      );
+          this.assertConsent(workflow);
 
-      if (document.decision === DocumentDecision.revisions) {
-        if (latestDocument && document.version + 1 <= latestDocument.version) {
-          throw new ConflictException(
-            `Re-uploading document with id ${documentId} is not allowed. Expected new version ${
-              document.version + 1
-            } is not the latest version. Latest version is ${latestDocument.version}.`,
-          );
+          file = await toCheckedUpload(file);
         }
 
-        this.appLogger.log(
-          `Document with id ${documentId} is in revisions decision. Creating new document with id ${
-            document.id
-          } and version ${document.version + 1}`,
-        );
-
-        const newDocument = await this.documentService.create(
+        const latestDocument = await this.getLatestDocumentVersion(
           {
             type: document.type,
             category: document.category,
-            issuingVersion: document.issuingVersion,
-            issuingCountry: document.issuingCountry,
-            version: document.version + 1,
-            status: DocumentStatus.provided,
-            properties: isObject(document.properties) ? document.properties : {},
-            metadata,
-            comment: undefined,
-            file,
-            projectId,
+            endUserId: document.endUserId!,
+            businessId: document.businessId!,
             workflowRuntimeDataId: workflowId,
-            ...(document.businessId && { businessId: document.businessId }),
-            ...(document.endUserId && { endUserId: document.endUserId }),
-          },
-          {} as Prisma.DocumentCreateArgs,
-          transaction,
-        );
-
-        if (!newDocument) {
-          throw new InternalServerErrorException('Failed to create new document');
-        }
-
-        const serializedDocument = await this.serializeDocumentWithFiles(newDocument);
-
-        return serializedDocument;
-      } else {
-        await this.deleteDocumentFiles(documentId, workflowId, projectId, transaction);
-
-        await this.documentService.createDocumentFile(
-          documentId,
-          {
-            file,
-            metadata,
           },
           projectId,
           transaction,
         );
 
-        await this.documentService.updateById(
-          documentId,
-          [projectId],
-          {
-            status: DocumentStatus.provided,
-            decision: null,
-            decisionReason: null,
-            comment: null,
-          },
-          {} as Prisma.DocumentUpdateManyArgs,
-          transaction,
-        );
+        if (document.decision === DocumentDecision.revisions) {
+          if (latestDocument && document.version + 1 <= latestDocument.version) {
+            throw new ConflictException(
+              `Re-uploading document with id ${documentId} is not allowed. Expected new version ${
+                document.version + 1
+              } is not the latest version. Latest version is ${latestDocument.version}.`,
+            );
+          }
 
-        const updatedDocument = await this.documentRepository.findByIdWithFiles(
-          documentId,
-          [projectId],
-          {} as Prisma.DocumentFindFirstArgs,
-          transaction,
-        );
+          this.appLogger.log(
+            `Document with id ${documentId} is in revisions decision. Creating new document with id ${
+              document.id
+            } and version ${document.version + 1}`,
+          );
 
-        if (!updatedDocument) {
-          throw new InternalServerErrorException('Failed to update document');
+          const newDocument = await this.documentService.create(
+            {
+              type: document.type,
+              category: document.category,
+              issuingVersion: document.issuingVersion,
+              issuingCountry: document.issuingCountry,
+              version: document.version + 1,
+              status: DocumentStatus.provided,
+              properties: isObject(document.properties) ? document.properties : {},
+              metadata,
+              comment: undefined,
+              file,
+              projectId,
+              workflowRuntimeDataId: workflowId,
+              ...(document.businessId && { businessId: document.businessId }),
+              ...(document.endUserId && { endUserId: document.endUserId }),
+            },
+            {} as Prisma.DocumentCreateArgs,
+            transaction,
+            storedFileIds,
+          );
+
+          if (!newDocument) {
+            throw new InternalServerErrorException('Failed to create new document');
+          }
+
+          const serializedDocument = await this.serializeDocumentWithFiles(newDocument);
+
+          return serializedDocument;
+        } else {
+          await this.deleteDocumentFiles(documentId, workflowId, projectId, transaction);
+
+          await this.documentService.createDocumentFile(
+            documentId,
+            {
+              file,
+              metadata,
+            },
+            projectId,
+            transaction,
+            storedFileIds,
+          );
+
+          await this.documentService.updateById(
+            documentId,
+            [projectId],
+            {
+              status: DocumentStatus.provided,
+              decision: null,
+              decisionReason: null,
+              comment: null,
+            },
+            {} as Prisma.DocumentUpdateManyArgs,
+            transaction,
+          );
+
+          const updatedDocument = await this.documentRepository.findByIdWithFiles(
+            documentId,
+            [projectId],
+            {} as Prisma.DocumentFindFirstArgs,
+            transaction,
+          );
+
+          if (!updatedDocument) {
+            throw new InternalServerErrorException('Failed to update document');
+          }
+
+          const serializedDocument = await this.serializeDocumentWithFiles(updatedDocument);
+
+          return serializedDocument;
         }
-
-        const serializedDocument = await this.serializeDocumentWithFiles(updatedDocument);
-
-        return serializedDocument;
-      }
-    });
+      }),
+    );
   }
 
   private async getLatestDocumentVersion(

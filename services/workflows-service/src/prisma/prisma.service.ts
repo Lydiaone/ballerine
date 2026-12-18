@@ -39,7 +39,8 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
 
   constructor(protected readonly logger: AppLoggerService) {
     super({
-      errorFormat: 'pretty',
+      // Error messages quote the arguments of a call; kept as short as Prisma allows.
+      errorFormat: 'minimal',
       log: [
         {
           emit: 'event',

@@ -67,6 +67,16 @@ describe('WorkflowAuthGuard', () => {
   };
 
   describe('Session Authentication', () => {
+    const kybFlow = process.env.KYB_COLLECTION_FLOW_ENABLED;
+
+    beforeEach(() => {
+      process.env.KYB_COLLECTION_FLOW_ENABLED = 'true';
+    });
+
+    afterEach(() => {
+      process.env.KYB_COLLECTION_FLOW_ENABLED = kybFlow;
+    });
+
     it('should allow authenticated user with valid workflow ID', async () => {
       const mockWorkflow: WorkflowRuntimeData = {
         id: 'workflow-1',
@@ -143,6 +153,43 @@ describe('WorkflowAuthGuard', () => {
     });
   });
 
+  describe('Session Authentication without the KYB flow', () => {
+    const kybFlow = process.env.KYB_COLLECTION_FLOW_ENABLED;
+
+    beforeEach(() => {
+      process.env.KYB_COLLECTION_FLOW_ENABLED = 'false';
+    });
+
+    afterEach(() => {
+      process.env.KYB_COLLECTION_FLOW_ENABLED = kybFlow;
+    });
+
+    it.each([
+      ['a reviewer', { isAuthenticated: jest.fn().mockReturnValue(true), user: { id: 'user-1' } }],
+      [
+        'an API key',
+        {
+          isAuthenticated: jest.fn().mockReturnValue(false),
+          user: { type: 'customer', customer: {}, projectIds: ['project-1'] },
+        },
+      ],
+      [
+        'the admin key',
+        { isAuthenticated: jest.fn().mockReturnValue(false), user: { type: 'admin' } },
+      ],
+    ])('does not let %s act for the person by naming a case', async (_, request) => {
+      const context = mockExecutionContext({ ...request, query: { workflowId: 'workflow-1' } });
+
+      workflowService.getWorkflowRuntimeDataById?.mockImplementation(() =>
+        Promise.resolve({ id: 'workflow-1' }),
+      );
+
+      await expect(guard.canActivate(context)).rejects.toThrow(UnauthorizedException);
+      expect(workflowService.getWorkflowRuntimeDataById).not.toHaveBeenCalled();
+      expect(workflowTokenService.findFirstByWorkflowRuntimeDataIdUnscoped).not.toHaveBeenCalled();
+    });
+  });
+
   describe('Token Authentication', () => {
     it('should allow valid token without workflow ID', async () => {
       const mockToken: WorkflowRuntimeDataToken = {
@@ -155,6 +202,7 @@ describe('WorkflowAuthGuard', () => {
         createdAt: new Date(),
         updatedAt: new Date(),
         deletedAt: null,
+        usedAt: null,
       };
 
       const context = mockExecutionContext({
@@ -183,6 +231,7 @@ describe('WorkflowAuthGuard', () => {
         createdAt: new Date(),
         updatedAt: new Date(),
         deletedAt: null,
+        usedAt: null,
       };
 
       const context = mockExecutionContext({
@@ -226,6 +275,7 @@ describe('WorkflowAuthGuard', () => {
         createdAt: new Date(),
         updatedAt: new Date(),
         deletedAt: null,
+        usedAt: null,
       };
 
       const context = mockExecutionContext({
@@ -251,6 +301,7 @@ describe('WorkflowAuthGuard', () => {
         createdAt: new Date(),
         updatedAt: new Date(),
         deletedAt: null,
+        usedAt: null,
       };
 
       const context = mockExecutionContext({

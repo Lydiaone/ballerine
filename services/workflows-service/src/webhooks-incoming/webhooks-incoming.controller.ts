@@ -50,7 +50,12 @@ export class IncomingWebhooksController {
       this.logger.error(`Unknown entity type: ${entityType}`);
       throw new BadRequestException('Unknown entity type');
     } catch (error) {
-      this.logger.error('amlHook::', { entityType, data, error });
+      // Ids only: the hook's data holds the person's name and what the screening found.
+      this.logger.error('amlHook::', {
+        entityType,
+        endUserId: data.endUserId,
+        error: error instanceof Error ? error.name : 'unknown',
+      });
       throw error;
     }
   }

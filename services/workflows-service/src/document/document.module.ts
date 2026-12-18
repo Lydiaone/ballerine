@@ -10,6 +10,7 @@ import { WorkflowModule } from '@/workflow/workflow.module';
 import { UiDefinitionModule } from '@/ui-definition/ui-definition.module';
 import { WorkflowDefinitionModule } from '@/workflow-defintion/workflow-definition.module';
 import { ProjectScopeService } from '@/project/project-scope.service';
+import { VerificationDocumentsGuard } from '@/collection-flow/verification/verification-documents.guard';
 
 @Module({
   imports: [
@@ -21,7 +22,7 @@ import { ProjectScopeService } from '@/project/project-scope.service';
     WorkflowDefinitionModule,
   ],
   controllers: [DocumentControllerExternal],
-  providers: [DocumentService, DocumentRepository, ProjectScopeService],
+  providers: [DocumentService, DocumentRepository, ProjectScopeService, VerificationDocumentsGuard],
   exports: [DocumentService, DocumentRepository],
 })
 export class DocumentModule {}

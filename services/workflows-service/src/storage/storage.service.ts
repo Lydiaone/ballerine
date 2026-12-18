@@ -5,10 +5,10 @@ import { File, Prisma } from '@prisma/client';
 import type { TProjectId, TProjectIds } from '@/types';
 import * as errors from '@/errors';
 import mime from 'mime';
-import {
-  createPresignedUrlWithClient,
-  downloadFileFromS3,
-} from '@/storage/get-file-storage-manager';
+import { createPresignedUrlWithClient } from '@/storage/get-file-storage-manager';
+import { getBucketClient, readFromBucket } from '@/providers/file/file-provider/bucket';
+import { deleteStoredFile } from '@/collection-flow/verification/erasure/stored-file';
+import { isFileEncryptionOn } from '@/providers/file/file-encryption';
 import { AwsS3FileConfig } from '@/providers/file/file-provider/aws-s3-file.config';
 import { isBase64 } from '@/common/utils/is-base64/is-base64';
 import path from 'path';
@@ -27,6 +27,10 @@ export class StorageService {
     protected readonly logger: AppLoggerService,
   ) {}
 
+  /**
+   * Records a file that was just stored. When that fails the file is deleted again: without a
+   * record, nothing would find it to delete it later.
+   */
   async createFileLink({
     uri,
     fileNameOnDisk,
@@ -41,23 +45,27 @@ export class StorageService {
   > & {
     projectId: TProjectId;
   }) {
-    const file = await this.fileRepository.create({
-      data: {
-        uri,
-        fileNameOnDisk,
-        fileName,
-        userId,
-        fileNameInBucket,
-        mimeType,
-        projectId,
-      },
-      select: {
-        id: true,
-        mimeType: true,
-      },
-    });
+    const data = {
+      uri,
+      fileNameOnDisk,
+      fileName,
+      userId,
+      fileNameInBucket,
+      mimeType,
+      projectId,
+    };
 
-    return file;
+    try {
+      return await this.fileRepository.create({ data, select: { id: true, mimeType: true } });
+    } catch (error) {
+      await deleteStoredFile({
+        id: '',
+        fileNameOnDisk,
+        fileNameInBucket: fileNameInBucket ?? null,
+      }).catch(() => this.logger.error('A stored file without a record could not be deleted'));
+
+      throw error;
+    }
   }
 
   async getFileById({ id }: IFileIds, projectIds: TProjectIds, args?: Prisma.FileFindFirstArgs) {
@@ -79,30 +87,22 @@ export class StorageService {
       throw new errors.NotFoundException('file not found');
     }
 
-    let mimeType =
-      persistedFile.mimeType ||
-      mime.getType(persistedFile.fileName || persistedFile.uri || '') ||
-      'image/jpeg';
+    const mimeType = this.getMimeType(persistedFile);
 
-    if (persistedFile.fileNameInBucket && format === 'signed-url') {
-      const signedUrl = await createPresignedUrlWithClient({
-        bucketName: AwsS3FileConfig.getBucketName(process.env) as string,
-        fileNameInBucket: persistedFile.fileNameInBucket,
-        mimeType,
-      });
+    if (format === 'signed-url') {
+      const signedUrl = await this.createSignedUrl(persistedFile, mimeType);
 
-      return { signedUrl, mimeType };
+      if (signedUrl) return { signedUrl, mimeType };
     }
 
-    mimeType ||= 'application/octet-stream';
-
     if (persistedFile.fileNameInBucket) {
-      const localFilePath = await downloadFileFromS3(
-        AwsS3FileConfig.getBucketName(process.env) as string,
-        persistedFile.fileNameInBucket,
-      );
+      // Kept in memory: decrypted, it is not written to this server's disk.
+      const content = await readFromBucket(getBucketClient(), {
+        bucketName: AwsS3FileConfig.getBucketName(process.env) as string,
+        fileNameInBucket: persistedFile.fileNameInBucket,
+      });
 
-      return { filePath: path.resolve('/', localFilePath), mimeType };
+      return { content, mimeType };
     }
 
     if (!isBase64(persistedFile.uri) && this._isUri(persistedFile)) {
@@ -110,12 +110,43 @@ export class StorageService {
 
       const filePath = this.__getAbsoluteFilePAth(downloadFilePath);
 
-      return { filePath: filePath, mimeType };
+      return { filePath: filePath, mimeType, isTemporaryCopy: true };
     }
 
     const filePath = this.__getAbsoluteFilePAth(persistedFile.fileNameOnDisk);
 
     return { filePath: filePath, mimeType };
+  }
+
+  /** A file's type, and the address it can be opened at if it has one. Does not read the file. */
+  async getFileAddress({ id, projectIds }: { id: string; projectIds: TProjectIds }) {
+    const persistedFile = await this.getFileById({ id }, projectIds, {});
+
+    if (!persistedFile) {
+      throw new errors.NotFoundException('file not found');
+    }
+
+    const mimeType = this.getMimeType(persistedFile);
+
+    return { mimeType, signedUrl: await this.createSignedUrl(persistedFile, mimeType) };
+  }
+
+  private getMimeType({ mimeType, fileName, uri }: File) {
+    return mimeType || mime.getType(fileName || uri || '') || 'image/jpeg';
+  }
+
+  /**
+   * An address that opens a file straight from the bucket. An encrypted file has none, since only
+   * this service can read it: it is sent by the content route instead.
+   */
+  private async createSignedUrl({ fileNameInBucket }: File, mimeType: string) {
+    if (!fileNameInBucket || isFileEncryptionOn(process.env)) return undefined;
+
+    return await createPresignedUrlWithClient({
+      bucketName: AwsS3FileConfig.getBucketName(process.env) as string,
+      fileNameInBucket,
+      mimeType,
+    });
   }
 
   private __getAbsoluteFilePAth(filePath: string) {

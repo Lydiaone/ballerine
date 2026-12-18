@@ -1,6 +1,7 @@
 import { ConflictException } from '@nestjs/common';
 
 import {
+  assertDescribedDocuments,
   getDecidedFileIds,
   mergeSubmittedDocuments,
   toSubmittedDocuments,
@@ -28,7 +29,7 @@ const submit = (context: unknown) => () => toSubmittedDocuments(context, FILES);
 describe('toSubmittedDocuments', () => {
   it('accepts the documents the verification page sends', () => {
     expect(toSubmittedDocuments({ documents: [document()] }, FILES)).toEqual({
-      documents: [{ ...document(), id: 'passport/passport' }],
+      documents: [{ ...document(), id: 'passport~passport' }],
     });
   });
 
@@ -116,6 +117,8 @@ describe('toSubmittedDocuments: one spelling per kind of document', () => {
   it.each([
     ['a "/" in the category', { category: 'a/b', type: 'c' }],
     ['a "/" in the type', { category: 'a', type: 'b/c' }],
+    ['a ":" in the category', { category: 'a:b', type: 'c' }],
+    ['a "~" in the category', { category: 'a~b', type: 'c' }],
     ['capitals', { category: 'Passport', type: 'passport' }],
     ['spaces', { category: 'passport', type: 'passport ' }],
     ['an empty name', { category: '', type: 'passport' }],
@@ -129,7 +132,40 @@ describe('toSubmittedDocuments: one spelling per kind of document', () => {
       FILES,
     ).documents;
 
-    expect(stored?.id).toBe('id_card/id_card@mj3k9x');
+    expect(stored?.id).toBe('id_card~id_card@mj3k9x');
+  });
+});
+
+describe('toSubmittedDocuments: texts a reviewer will see', () => {
+  it.each([
+    [
+      'a script address as a side',
+      { pages: [{ ...document().pages[0], metadata: { side: 'javascript:alert(1)' } }] },
+    ],
+    [
+      'markup as a side',
+      { pages: [{ ...document().pages[0], metadata: { side: '<b>front</b>' } }] },
+    ],
+    ['a web address as a note', { metadata: { source: 'https://evil.example' } }],
+    ['a note with a strange name', { metadata: { 'a:b': 'x' } }],
+    ['a country that is not a code', { issuer: { country: 'javascript:alert(1)' } }],
+    ['a country in small letters', { issuer: { country: 'zz' } }],
+  ])('refuses %s', (_, change) => {
+    expect(submit({ documents: [{ ...document(), ...change }] })).toThrow(/Invalid documents/);
+  });
+
+  it('accepts plain notes and a country code', () => {
+    const [stored] = toSubmittedDocuments(
+      {
+        documents: [
+          { ...document(), metadata: { capture: 'auto, 2 tries' }, issuer: { country: 'TR' } },
+        ],
+      },
+      FILES,
+    ).documents;
+
+    expect(stored?.metadata).toEqual({ capture: 'auto, 2 tries' });
+    expect(stored?.issuer).toEqual({ country: 'TR' });
   });
 });
 
@@ -167,6 +203,72 @@ describe('mergeSubmittedDocuments', () => {
     expect(merged).not.toHaveProperty('decision');
   });
 
+  it('keeps the request for a new photo while the document comes with the old one', () => {
+    const sentBack = {
+      ...submitted()[0],
+      decision: { status: 'revision', revisionReason: 'blurry' },
+    };
+
+    expect(mergeSubmittedDocuments([sentBack], submitted())).toEqual([sentBack]);
+  });
+
+  it.each([
+    [
+      'in another order',
+      [
+        { ballerineFileId: 'file-selfie', metadata: { side: 'selfie' } },
+        { ballerineFileId: 'file-front', metadata: { side: 'front' } },
+      ],
+    ],
+    ['with a page left out', [{ ballerineFileId: 'file-selfie', metadata: { side: 'selfie' } }]],
+    [
+      'with only one of them replaced',
+      [
+        { ballerineFileId: 'file-new', metadata: { side: 'front' } },
+        { ballerineFileId: 'file-selfie', metadata: { side: 'selfie' } },
+      ],
+    ],
+  ])('keeps the request for a new photo while the old photos come %s', (_, pages) => {
+    const sentBack = {
+      ...submitted()[0],
+      decision: { status: 'revision', revisionReason: 'blurry' },
+    };
+    const sentAgain = toSubmittedDocuments(
+      { documents: [{ ...document(), pages }] },
+      new Set([...FILES, 'file-new']),
+    ).documents;
+
+    expect(mergeSubmittedDocuments([sentBack], sentAgain)).toEqual([sentBack]);
+  });
+
+  it('refuses a file that is listed as a page twice', () => {
+    const twice = toSubmittedDocuments(
+      {
+        documents: [
+          {
+            ...document(),
+            pages: [
+              { ballerineFileId: 'file-front', metadata: { side: 'front' } },
+              { ballerineFileId: 'file-front', metadata: { side: 'selfie' } },
+            ],
+          },
+        ],
+      },
+      FILES,
+    ).documents;
+
+    expect(() => mergeSubmittedDocuments([], twice)).toThrow(/one document only/);
+  });
+
+  it('refuses a file that is already a page of another document of the case', () => {
+    const other = {
+      id: 'id_card~id_card',
+      pages: [{ ballerineFileId: 'file-selfie', metadata: { side: 'front' } }],
+    };
+
+    expect(() => mergeSubmittedDocuments([other], submitted())).toThrow(/one document only/);
+  });
+
   it.each(['approved', 'rejected'])(
     'refuses to put new photos under a document that is already %s',
     status => {
@@ -199,6 +301,43 @@ describe('mergeSubmittedDocuments', () => {
     const many = Array.from({ length: 20 }, (_, index) => ({ id: `other/${index}` }));
 
     expect(() => mergeSubmittedDocuments(many, submitted())).toThrow(/at most 20 documents/);
+  });
+});
+
+describe('assertDescribedDocuments', () => {
+  const described = ['passport', 'id_card'].map(kind => ({
+    category: kind,
+    type: kind,
+    issuer: { country: 'ZZ' },
+    issuingVersion: 1,
+    version: 1,
+  }));
+  const sent = (overrides: Record<string, unknown> = {}) =>
+    toSubmittedDocuments({ documents: [{ ...document(), ...overrides }] }, FILES).documents;
+
+  it('takes a document the workflow describes', () => {
+    expect(() => assertDescribedDocuments(sent(), described)).not.toThrow();
+    expect(() =>
+      assertDescribedDocuments(sent({ category: 'id_card', type: 'id_card' }), described),
+    ).not.toThrow();
+  });
+
+  it.each([
+    ['another country', { issuer: { country: 'US' } }],
+    ['a category of its own', { category: 'idcard' }],
+    ['a type of its own', { type: 'passport_2' }],
+    ['a category and type that are each known but do not go together', { type: 'id_card' }],
+    ['another version', { version: 2 }],
+    ['another issuing version', { issuingVersion: 3 }],
+  ])('refuses a document under %s', (_, overrides) => {
+    expect(() => assertDescribedDocuments(sent(overrides), described)).toThrow(
+      /takes no document of the kind/,
+    );
+  });
+
+  it('refuses every document when the workflow describes none', () => {
+    expect(() => assertDescribedDocuments(sent(), undefined)).toThrow(/takes no document/);
+    expect(() => assertDescribedDocuments(sent(), [])).toThrow(/takes no document/);
   });
 });
 

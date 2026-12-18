@@ -49,14 +49,14 @@ export const getFileMetadata = async ({
 
   log(
     !mimeType,
-    `Could not extract mime type from file: ${file} with a file name of: ${
+    `Could not extract mime type from a file with a file name of: ${
       // Avoiding logging of base64 string which destroys console output.
       isBase64FileName ? 'Base64' : fileName
     }`,
   );
   log(
     !extension,
-    `Could not extract file extension from file: ${file} with a file name of: ${
+    `Could not extract file extension from a file with a file name of: ${
       // Avoiding logging of base64 string which destroys console output.
       isBase64FileName ? 'Base64' : fileName
     }`,

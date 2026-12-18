@@ -1,3 +1,4 @@
+import { randomBytes } from 'crypto';
 import { CommonWorkflowStates, defaultContextSchema } from '@ballerine/common';
 import { faker } from '@faker-js/faker';
 import { Business, Customer, EndUser, Prisma, PrismaClient, Project } from '@prisma/client';
@@ -38,6 +39,8 @@ import { generateWebsiteMonitoringExample } from './workflows/website-monitoring
 import { CustomerService } from '@/customer/customer.service';
 import { NestFactory } from '@nestjs/core';
 import { AppModule } from '@/app.module';
+import { buildKycLinkWorkflowDefinition } from '@/collection-flow/verification/kyc-link-workflow-definition';
+import { KYC_LINK_WORKFLOW_ID } from '@/collection-flow/verification/verification.consts';
 
 const BCRYPT_SALT: string | number = 10;
 
@@ -91,6 +94,8 @@ async function createCustomer(
       },
       authenticationConfiguration: {
         webhookSharedSecret,
+        // Signs the verification status messages; nothing else reads it. A new one each seed.
+        verificationWebhookSecret: randomBytes(32).toString('hex'),
       },
       logoImageUri: logoImageUri,
       faviconImageUri,
@@ -840,6 +845,33 @@ async function seed() {
       },
       where: {
         workflowDefinitionId: { in: [kycWorkflowDefinitionId] },
+        endUserId: { not: null },
+      },
+    },
+    project1.id,
+  );
+
+  // Identity verification through a link (see src/collection-flow/verification).
+  await client.workflowDefinition.create({ data: buildKycLinkWorkflowDefinition(project1.id) });
+
+  await createFilter(
+    'Identity verifications',
+    'individuals',
+    {
+      select: {
+        id: true,
+        status: true,
+        assigneeId: true,
+        context: true,
+        createdAt: true,
+        state: true,
+        tags: true,
+        ...baseFilterDefinitionSelect,
+        ...baseFilterEndUserSelect,
+        ...baseFilterAssigneeSelect,
+      },
+      where: {
+        workflowDefinitionId: { in: [KYC_LINK_WORKFLOW_ID] },
         endUserId: { not: null },
       },
     },

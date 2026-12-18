@@ -50,6 +50,19 @@ import { KycService } from '@/kyc/kyc.service';
 const API_KEY = faker.datatype.uuid();
 
 describe('#EndUserControllerExternal', () => {
+  // These calls belong to the older integration API, which an API key opens only when that is
+  // switched on (see src/common/api-key-scope.ts).
+  const legacyApi = process.env.LEGACY_INTEGRATION_API_ENABLED;
+
+  beforeAll(() => {
+    process.env.LEGACY_INTEGRATION_API_ENABLED = 'true';
+  });
+
+  afterAll(() => {
+    if (legacyApi === undefined) delete process.env.LEGACY_INTEGRATION_API_ENABLED;
+    else process.env.LEGACY_INTEGRATION_API_ENABLED = legacyApi;
+  });
+
   let app: INestApplication;
   let endUserService: EndUserService;
   let project: Project;

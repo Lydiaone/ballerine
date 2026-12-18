@@ -1,3 +1,4 @@
+import { APP_INTERCEPTOR } from '@nestjs/core';
 import { AlertModule } from '@/alert/alert.module';
 import { PasswordService } from '@/auth/password/password.service';
 // eslint-disable-next-line import/no-cycle
@@ -49,6 +50,15 @@ import { CollectionFlowStateService } from './services/collection-flow-state.ser
 import { CollectionFlowDocumentsController } from './controllers/collection-flow.documents.controller';
 import { CollectionFlowDocumentsService } from './services/collection-flow-documents.service';
 import { DocumentFileModule } from '@/document-file/document-file.module';
+import { VerificationChecksService } from './verification/checks/verification-checks.service';
+import { VerificationServiceClient } from './verification/checks/verification-service.client';
+import { VerificationController } from './verification/verification.controller';
+import { VerificationControllerExternal } from './verification/verification.controller.external';
+import { VerificationAuditInterceptor } from './verification/audit/verification-audit.interceptor';
+import { VerificationAuditService } from './verification/audit/verification-audit.service';
+import { VerificationErasureService } from './verification/erasure/verification-erasure.service';
+import { VerificationNotificationsService } from './verification/notifications/verification-notifications.service';
+import { VerificationService } from './verification/verification.service';
 
 @Module({
   imports: [
@@ -75,6 +85,8 @@ import { DocumentFileModule } from '@/document-file/document-file.module';
     CollectionFlowEndUserController,
     CollectionFlowEntityController,
     CollectionFlowDocumentsController,
+    VerificationController,
+    VerificationControllerExternal,
   ],
   providers: [
     CollectionFlowService,
@@ -107,6 +119,14 @@ import { DocumentFileModule } from '@/document-file/document-file.module';
     CollectionFlowEntityService,
     CollectionFlowStateService,
     CollectionFlowDocumentsService,
+    VerificationService,
+    VerificationServiceClient,
+    VerificationChecksService,
+    VerificationNotificationsService,
+    VerificationAuditService,
+    VerificationErasureService,
+    // Global: it records reviewers opening a verification through the Back Office's routes.
+    { provide: APP_INTERCEPTOR, useClass: VerificationAuditInterceptor },
   ],
   exports: [CollectionFlowStateService],
 })

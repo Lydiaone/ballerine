@@ -35,6 +35,7 @@ import { get } from 'lodash';
 import * as z from 'zod';
 import { DocumentRepository } from './document.repository';
 import { CreateDocumentSchema, UpdateDocumentSchema } from './dtos/document.dto';
+import { OUTSIDE_VERIFICATIONS } from '@/collection-flow/verification/verification-documents.guard';
 import { parseDocumentDefinition } from './helpers/parse-document-definition';
 import {
   DocumentTrackerDocumentSchema,
@@ -76,6 +77,8 @@ export class DocumentService {
     },
     args?: Prisma.DocumentCreateArgs,
     transaction?: PrismaTransactionClient,
+    /** Gets the id of the file stored; see createDocumentFile. */
+    storedFileIds?: string[],
   ) {
     if (!data.businessId && !data.endUserId) {
       throw new BadRequestException('Business or end user id is required');
@@ -89,20 +92,8 @@ export class DocumentService {
       throw new BadRequestException('Workflow runtime data id is required');
     }
 
-    const entityId = getEntityId(data);
-
-    const uploadedFile = await this.fileService.uploadNewFile(projectId, entityId, {
-      ...file,
-      mimetype:
-        file.mimetype ||
-        (
-          await getFileMetadata({
-            file: file.originalname || '',
-            fileName: file.originalname || '',
-          })
-        )?.mimeType ||
-        '',
-    });
+    // The file is stored once, by createDocumentFile below. It used to be stored a second time
+    // here as well, a copy nothing pointed to, which stayed behind when the document was deleted.
     const createdDocument = await this.repository.create(
       {
         ...data,
@@ -122,6 +113,7 @@ export class DocumentService {
       },
       projectId,
       transaction,
+      storedFileIds,
     );
 
     return this.repository.findByIdWithFiles(
@@ -146,11 +138,18 @@ export class DocumentService {
     },
     projectId: TProjectId,
     transaction?: PrismaTransactionClient,
+    /**
+     * Gets the id of the file stored. The file and its record are written outside the
+     * transaction: should it fail later, the caller removes them again with these ids.
+     */
+    storedFileIds?: string[],
   ) {
     const uploadedFile = await this.fileService.uploadNewFile(projectId, documentId, {
       ...file,
       mimetype: file.mimetype || '',
     });
+
+    storedFileIds?.push(uploadedFile.id);
 
     return await this.documentFileService.create(
       {
@@ -461,7 +460,9 @@ export class DocumentService {
 
     await this.repository.updateById(id, projectIds, data, args, transaction);
 
-    const documents = await this.repository.findManyWithFiles(projectIds);
+    const documents = await this.repository.findManyWithFiles(projectIds, {
+      where: OUTSIDE_VERIFICATIONS,
+    });
 
     return this.formatDocuments({
       documents,
@@ -554,7 +555,9 @@ export class DocumentService {
         transaction,
       );
 
-      const documents = await this.repository.findManyWithFiles(projectIds);
+      const documents = await this.repository.findManyWithFiles(projectIds, {
+        where: OUTSIDE_VERIFICATIONS,
+      });
 
       return this.formatDocuments({
         documents,
@@ -651,7 +654,9 @@ export class DocumentService {
         },
       });
 
-      const documentsWithFiles = await this.repository.findManyWithFiles(projectIds);
+      const documentsWithFiles = await this.repository.findManyWithFiles(projectIds, {
+        where: OUTSIDE_VERIFICATIONS,
+      });
 
       return this.formatDocuments({
         documents: documentsWithFiles,
@@ -703,7 +708,9 @@ export class DocumentService {
   ) {
     await this.repository.deleteByIds(ids, projectIds, args, transaction);
 
-    const documents = await this.repository.findManyWithFiles(projectIds);
+    const documents = await this.repository.findManyWithFiles(projectIds, {
+      where: OUTSIDE_VERIFICATIONS,
+    });
 
     return this.formatDocuments({
       documents,
@@ -714,19 +721,16 @@ export class DocumentService {
 
   async fetchDocumentsFiles({
     documents,
-    format,
   }: {
     documents: Array<Document & { files: DocumentFile[] }>;
-    format: Parameters<StorageService['fetchFileContent']>[0]['format'];
   }) {
     return await Promise.all(
       documents?.map(async document => {
         const files = await Promise.all(
           document.files?.map(async file => {
-            const uploadedFile = await this.storageService.fetchFileContent({
+            const uploadedFile = await this.storageService.getFileAddress({
               id: file.fileId,
               projectIds: [document.projectId],
-              format,
             });
 
             return {
@@ -790,7 +794,9 @@ export class DocumentService {
       projectIds,
     );
 
-    const documents = await this.repository.findManyWithFiles(projectIds);
+    const documents = await this.repository.findManyWithFiles(projectIds, {
+      where: OUTSIDE_VERIFICATIONS,
+    });
 
     const workflowDefinition = await this.workflowDefinitionService.getByWorkflowRuntimeDataId(
       workflowRuntimeDataId,
@@ -1161,7 +1167,6 @@ export class DocumentService {
   }) {
     const documentsWithFiles = await this.fetchDocumentsFiles({
       documents,
-      format: 'signed-url',
     });
     const typedDocuments = documentsWithFiles as Array<
       Omit<(typeof documentsWithFiles)[number], 'files'> & {

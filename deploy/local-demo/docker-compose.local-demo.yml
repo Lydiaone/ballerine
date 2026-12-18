@@ -30,6 +30,17 @@ services:
       UNIFIED_API_URL: http://unified-api-stub
       # The KYC web app (sdks/web-ui-sdk) runs on this origin.
       KYC_EXAMPLE_CORS_ORIGIN: http://localhost:5202
+      # Verification links start with this address.
+      WEB_UI_SDK_URL: http://localhost:5202
+      # Where the page may send a person after they hand in a verification (demo values).
+      KYC_RETURN_URL_ALLOWLIST: lydiaone://
+      # Document reading and face matching, run after a person hands in (demo token, see below).
+      VERIFICATION_SERVICE_URL: http://verification-service:8000
+      VERIFICATION_SERVICE_TOKEN: local-demo-token
+      # Status messages may go to a receiver on this machine, over plain http (demo only).
+      KYC_WEBHOOK_ALLOW_LOCAL: "true"
+      # Photos stay on this machine, in the container, unencrypted (demo only).
+      ALLOW_UNENCRYPTED_FILES: ${ALLOW_UNENCRYPTED_FILES:-true}
 
   ballerine-case-managment:
     ports: !override

@@ -18,7 +18,8 @@ export class PrismaClientValidationFilter extends BaseExceptionFilter {
     const context = host.switchToHttp();
     const response = context.getResponse();
 
-    this.logger.error(`Prisma validation failed.\n ${exception.message}`);
+    // Not the message: it quotes the arguments of the call, a person's data among them.
+    this.logger.error('Prisma validation failed.', { name: exception.name });
 
     response.status(HttpStatus.BAD_REQUEST);
 

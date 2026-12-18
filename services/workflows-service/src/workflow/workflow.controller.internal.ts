@@ -1,3 +1,7 @@
+import {
+  OpenToVerificationCases,
+  VerificationCaseGuard,
+} from '@/collection-flow/verification/verification-case.guard';
 import { ApiNestedQuery } from '@/common/decorators/api-nested-query.decorator';
 import { CurrentProject } from '@/common/decorators/current-project.decorator';
 import { ProjectIds } from '@/common/decorators/project-ids.decorator';
@@ -18,7 +22,10 @@ import {
 } from '@/workflow/dtos/find-workflows-list.dto';
 import { WorkflowAssigneeId } from '@/workflow/dtos/workflow-assignee-id';
 import { WorkflowDefinitionCloneDto } from '@/workflow/dtos/workflow-definition-clone';
-import { WorkflowDefinitionUpdateInput } from '@/workflow/dtos/workflow-definition-update-input';
+import {
+  toCaseUpdate,
+  WorkflowDefinitionUpdateInput,
+} from '@/workflow/dtos/workflow-definition-update-input';
 import { WorkflowEventDecisionInput } from '@/workflow/dtos/workflow-event-decision-input';
 import * as common from '@nestjs/common';
 import { UseGuards, UsePipes } from '@nestjs/common';
@@ -46,6 +53,7 @@ import { WorkflowService } from './workflow.service';
 
 @ApiExcludeController()
 @common.Controller('internal/workflows')
+@UseGuards(VerificationCaseGuard)
 export class WorkflowControllerInternal {
   constructor(
     protected readonly service: WorkflowService,
@@ -55,7 +63,10 @@ export class WorkflowControllerInternal {
     protected readonly scopeService: ProjectScopeService,
   ) {}
 
+  // Writing a workflow's definition is setting up the service, done with the admin key: a
+  // definition says what the workflow's plugins call, with which of the server's secrets.
   @common.Post()
+  @UseGuards(AdminAuthGuard)
   @swagger.ApiCreatedResponse({ type: WorkflowDefinitionModel })
   @swagger.ApiForbiddenResponse({ type: errors.ForbiddenException })
   async createWorkflowDefinition(@common.Body() data: WorkflowDefinitionCreateDto) {
@@ -63,6 +74,7 @@ export class WorkflowControllerInternal {
   }
 
   @common.Post('/clone')
+  @UseGuards(AdminAuthGuard)
   @swagger.ApiCreatedResponse({ type: WorkflowDefinitionModel })
   @swagger.ApiForbiddenResponse({ type: errors.ForbiddenException })
   async cloneWorkflowDefinition(
@@ -212,7 +224,11 @@ export class WorkflowControllerInternal {
     @CurrentProject() currentProjectId: TProjectId,
   ): Promise<WorkflowRuntimeData> {
     try {
-      return await this.service.updateWorkflowRuntimeData(params.id, data, currentProjectId);
+      return await this.service.updateWorkflowRuntimeData(
+        params.id,
+        toCaseUpdate(data),
+        currentProjectId,
+      );
     } catch (error) {
       if (isRecordNotFoundError(error)) {
         throw new errors.NotFoundException(`No resource was found for ${JSON.stringify(params)}`);
@@ -223,6 +239,7 @@ export class WorkflowControllerInternal {
   }
 
   @common.Patch(':id/documents/:documentId')
+  @OpenToVerificationCases()
   @swagger.ApiOkResponse({ type: WorkflowDefinitionModel })
   @swagger.ApiNotFoundResponse({ type: errors.NotFoundException })
   @swagger.ApiForbiddenResponse({ type: errors.ForbiddenException })
@@ -240,6 +257,7 @@ export class WorkflowControllerInternal {
         documentId: params?.documentId,
         validateDocumentSchema: false,
         documentsUpdateContextMethod: query.contextUpdateMethod,
+        isReviewerEdit: true,
       },
       data.document,
       currentProjectId,
@@ -268,6 +286,7 @@ export class WorkflowControllerInternal {
 
   // PATCH /workflows/:workflowId/decision/:documentId
   @common.Patch('/:id/decision/:documentId')
+  @OpenToVerificationCases()
   @swagger.ApiOkResponse({ type: WorkflowDefinitionModel })
   @swagger.ApiNotFoundResponse({ type: errors.NotFoundException })
   @swagger.ApiForbiddenResponse({ type: errors.ForbiddenException })
@@ -312,6 +331,7 @@ export class WorkflowControllerInternal {
   // -H 'Cookie: session=[SESSION]; session.sig=[SESSION_SIG]' \
   // -d '{"assigneeId": "[ASSIGNEE_ID]"}'
   @common.Patch('/assign/:id')
+  @OpenToVerificationCases()
   @swagger.ApiOkResponse({ type: WorkflowDefinitionModel })
   @swagger.ApiNotFoundResponse({ type: errors.NotFoundException })
   @swagger.ApiForbiddenResponse({ type: errors.ForbiddenException })
@@ -320,9 +340,18 @@ export class WorkflowControllerInternal {
     @common.Body() data: WorkflowAssigneeId,
     @ProjectIds() projectIds: TProjectIds,
     @CurrentProject() currentProjectId: TProjectId,
-  ): Promise<WorkflowRuntimeData> {
+  ): Promise<Pick<WorkflowRuntimeData, 'id' | 'assigneeId' | 'assignedAt'>> {
     try {
-      return await this.service.assignWorkflowToUser(params.id, data, projectIds, currentProjectId);
+      const { id, assigneeId, assignedAt } = await this.service.assignWorkflowToUser(
+        params.id,
+        data,
+        projectIds,
+        currentProjectId,
+      );
+
+      // The assignment only: the case itself is read through GET /:id, which is recorded. The
+      // Back Office reloads the case after assigning and does not use this answer.
+      return { id, assigneeId, assignedAt };
     } catch (error) {
       if (isRecordNotFoundError(error)) {
         throw new errors.NotFoundException(`No resource was found for ${JSON.stringify(params)}`);
@@ -356,6 +385,7 @@ export class WorkflowControllerInternal {
   //   possession: 'own',
   // })
   @common.Delete('/:id')
+  @UseGuards(AdminAuthGuard)
   @swagger.ApiOkResponse({ type: WorkflowDefinitionModel })
   @swagger.ApiNotFoundResponse({ type: errors.NotFoundException })
   @swagger.ApiForbiddenResponse({ type: errors.ForbiddenException })

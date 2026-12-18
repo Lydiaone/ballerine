@@ -8,6 +8,8 @@ export type TAuthenticationConfiguration = {
   validUntil?: string;
   isValid: boolean;
   webhookSharedSecret: string;
+  /** Signs the verification status messages only; never sent or handed to a plugin. */
+  verificationWebhookSecret?: string;
 };
 
 export const FEATURE_LIST = {

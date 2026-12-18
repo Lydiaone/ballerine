@@ -1,3 +1,4 @@
+import { VerificationCaseGuard } from '@/collection-flow/verification/verification-case.guard';
 import { defaultPrismaTransactionOptions, isRecordNotFoundError } from '@/prisma/prisma.util';
 import { UserData } from '@/user/user-data.decorator';
 import { UserInfo } from '@/user/user-info';
@@ -12,6 +13,7 @@ import { CurrentProject } from '@/common/decorators/current-project.decorator';
 import { ProjectIds } from '@/common/decorators/project-ids.decorator';
 import { Public } from '@/common/decorators/public.decorator';
 import { UseCustomerAuthGuard } from '@/common/decorators/use-customer-auth-guard.decorator';
+import { AdminAuthGuard } from '@/common/guards/admin-auth.guard';
 import { VerifyUnifiedApiSignatureDecorator } from '@/common/decorators/verify-unified-api-signature.decorator';
 import { env } from '@/env';
 import { PrismaService } from '@/prisma/prisma.service';
@@ -28,7 +30,10 @@ import { ARRAY_MERGE_OPTION, BUILT_IN_EVENT } from '@ballerine/workflow-core';
 import { plainToClass } from 'class-transformer';
 import type { Response } from 'express';
 import * as errors from '../errors';
-import { WorkflowDefinitionUpdateInput } from './dtos/workflow-definition-update-input';
+import {
+  toCaseUpdate,
+  WorkflowDefinitionUpdateInput,
+} from './dtos/workflow-definition-update-input';
 import { WorkflowEventInput } from './dtos/workflow-event-input';
 import { WorkflowRunDto } from './dtos/workflow-run';
 import {
@@ -57,6 +62,7 @@ export const WORKFLOW_TAG = 'Workflows';
 @swagger.ApiBearerAuth()
 @swagger.ApiTags(WORKFLOW_TAG)
 @common.Controller('external/workflows')
+@common.UseGuards(VerificationCaseGuard)
 export class WorkflowControllerExternal {
   constructor(
     protected readonly workflowService: WorkflowService,
@@ -68,7 +74,10 @@ export class WorkflowControllerExternal {
   ) {}
 
   // GET /workflows
+  // Every case of the project with its whole context, so for the product's key only: the Back
+  // Office lists cases through /internal/workflows, which shows what a list needs.
   @common.Get('/')
+  @UseCustomerAuthGuard()
   @swagger.ApiOkResponse({ type: [GetWorkflowsRuntimeOutputDto] })
   @swagger.ApiForbiddenResponse({ type: errors.ForbiddenException })
   @common.HttpCode(200)
@@ -126,7 +135,10 @@ export class WorkflowControllerExternal {
   }
 
   @swagger.ApiTags(WORKFLOW_DEFINITION_TAG, WORKFLOW_TAG)
+  // Writing a definition's plugins is setting up the service, done with the admin key: they say
+  // what the workflow calls, with which of the server's secrets.
   @common.Put('/workflow-definition/:workflow_definition_id/plugins')
+  @common.UseGuards(AdminAuthGuard)
   @swagger.ApiBody({
     schema: PutWorkflowExtensionSchema,
     examples: {
@@ -220,7 +232,7 @@ export class WorkflowControllerExternal {
     try {
       return await this.workflowService.updateWorkflowRuntimeData(
         params.id,
-        data,
+        toCaseUpdate(data),
         currentProjectId,
       );
     } catch (error) {

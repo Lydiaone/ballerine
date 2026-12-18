@@ -7,7 +7,7 @@ import type { Response } from 'express';
 // import * as nestAccessControl from 'nest-access-control';
 import { StorageService } from './storage.service';
 import * as errors from '../errors';
-import { fileFilter } from './file-filter';
+import { FILE_MAX_SIZE_IN_BYTE, fileFilter } from './file-filter';
 import { manageFileByProvider } from '@/storage/get-file-storage-manager';
 import { ProjectIds } from '@/common/decorators/project-ids.decorator';
 import type { TProjectId, TProjectIds } from '@/types';
@@ -15,8 +15,11 @@ import { CurrentProject } from '@/common/decorators/current-project.decorator';
 import { AppLoggerService } from '@/common/app-logger/app-logger.service';
 import { HttpService } from '@nestjs/axios';
 import { getFileMetadata } from '@/common/get-file-metadata/get-file-metadata';
+import { sendStoredFile } from '@/storage/send-stored-file';
 
 // Temporarily identical to StorageControllerExternal
+const INLINE_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'application/pdf'];
+
 @swagger.ApiExcludeController()
 @swagger.ApiTags('Storage')
 @common.Controller('internal/storage')
@@ -39,6 +42,7 @@ export class StorageControllerInternal {
     FileInterceptor('file', {
       storage: manageFileByProvider(process.env),
       fileFilter,
+      limits: { fileSize: FILE_MAX_SIZE_IN_BYTE },
     }),
   )
   @ApiConsumes('multipart/form-data')
@@ -102,18 +106,34 @@ export class StorageControllerInternal {
     @Res() res: Response,
     @Query('format') format: string,
   ) {
-    const { mimeType, signedUrl, filePath } = await this.service.fetchFileContent({
-      id,
-      projectIds,
-      format,
-    });
+    if (format === 'signed-url') {
+      const { signedUrl, mimeType } = await this.service.getFileAddress({ id, projectIds });
 
-    if (signedUrl) {
-      return res.json({ signedUrl, mimeType });
+      // None for an encrypted file: the back office then asks for the file itself.
+      return res.json({ signedUrl: signedUrl ?? null, mimeType });
     }
 
-    res.set('Content-Type', mimeType || 'application/octet-stream');
+    const fetched = await this.service.fetchFileContent({ id, projectIds });
+    const { mimeType } = fetched;
 
-    return res.sendFile(filePath!);
+    // Shown in the browser only as what it is: a photo or a PDF. Anything else, such as a
+    // page of markup someone uploaded, is handed over as a download and never opened under
+    // this address, where it would act with the reviewer's login.
+    const isShown = INLINE_TYPES.includes(mimeType ?? '');
+
+    res.set('Content-Type', isShown ? (mimeType as string) : 'application/octet-stream');
+    res.set('X-Content-Type-Options', 'nosniff');
+    // A person's photo is not kept in the reviewer's browser or along the way.
+    res.set('Cache-Control', 'no-store');
+
+    if (!isShown) res.set('Content-Disposition', 'attachment');
+
+    if (fetched.content) return res.send(fetched.content);
+
+    return await sendStoredFile(
+      res,
+      fetched.filePath!,
+      Boolean('isTemporaryCopy' in fetched && fetched.isTemporaryCopy),
+    );
   }
 }

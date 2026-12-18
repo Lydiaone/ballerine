@@ -32,6 +32,7 @@ import { InMemorySecretsManager } from '@/secrets-manager/in-memory-secrets-mana
 import { SecretsManagerFactory } from '@/secrets-manager/secrets-manager.factory';
 import { SentryService } from '@/sentry/sentry.service';
 import { StorageService } from '@/storage/storage.service';
+import { removeTemporaryCopy } from '@/storage/send-stored-file';
 import type {
   InputJsonValue,
   IObjectWithId,
@@ -44,6 +45,9 @@ import { UiDefinitionService } from '@/ui-definition/ui-definition.service';
 import { UserService } from '@/user/user.service';
 import { WorkflowDefinitionRepository } from '@/workflow-defintion/workflow-definition.repository';
 import { assignIdToDocuments } from '@/workflow/assign-id-to-documents';
+import { recordStatusChange } from '@/collection-flow/verification/notifications/verification-notification';
+import { toReviewerDocumentEdit } from '@/collection-flow/verification/reviewer-document-edit';
+import { KYC_LINK_WORKFLOW_NAME } from '@/collection-flow/verification/verification.consts';
 import { WorkflowAssigneeId } from '@/workflow/dtos/workflow-assignee-id';
 import { WorkflowDefinitionCloneDto } from '@/workflow/dtos/workflow-definition-clone';
 import { WorkflowLogService, WorkflowRunnerLogEntry } from '@/workflow/workflow-log.service';
@@ -54,6 +58,7 @@ import {
   buildCollectionFlowState,
   BusinessDataSchema,
   CollectionFlowStatusesEnum,
+  CommonWorkflowStates,
   DefaultContextSchema,
   getDocumentId,
   getOrderedSteps,
@@ -83,6 +88,7 @@ import {
 } from '@ballerine/workflow-core';
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   InternalServerErrorException,
   NotFoundException,
@@ -104,7 +110,7 @@ import {
 import { Static, TSchema } from '@sinclair/typebox';
 import { plainToClass } from 'class-transformer';
 import dayjs from 'dayjs';
-import { get, isEqual, merge } from 'lodash';
+import { isEqual, merge } from 'lodash';
 import mime from 'mime';
 import { WORKFLOW_FINAL_STATES } from './consts';
 import { WorkflowDefinitionCreateDto } from './dtos/workflow-definition-create';
@@ -982,6 +988,16 @@ export class WorkflowService {
         projectIds,
         transaction,
       );
+      // A verification's documents are decided only after the person handed them in. Decided
+      // earlier, the case would be settled the moment it is handed in, on photos the person
+      // could still have replaced.
+      if (
+        workflowDefinition.name === KYC_LINK_WORKFLOW_NAME &&
+        workflow.state !== CommonWorkflowStates.MANUAL_REVIEW
+      ) {
+        throw new ConflictException('This verification is not waiting for a review.');
+      }
+
       // `name` is always `approve` and not `approved` etc.
       const Status = {
         approve: 'approved',
@@ -1089,12 +1105,15 @@ export class WorkflowService {
       validateDocumentSchema = true,
       documentsUpdateContextMethod,
       directorId,
+      isReviewerEdit = false,
     }: {
       workflowId: string;
       documentId: string;
       validateDocumentSchema?: boolean;
       documentsUpdateContextMethod?: 'base' | 'director';
       directorId?: string;
+      /** The request comes from a reviewer editing a document's fields in the back office. */
+      isReviewerEdit?: boolean;
     },
     data: DefaultContextSchema['documents'][number] & { propertiesSchema?: object },
     projectId: TProjectId,
@@ -1123,8 +1142,19 @@ export class WorkflowService {
         (document: DefaultContextSchema['documents'][number]) => document.id === documentId,
       );
 
+      const isVerificationEdit = isReviewerEdit && workflowDef.name === KYC_LINK_WORKFLOW_NAME;
       const document = {
-        ...data,
+        ...(isVerificationEdit
+          ? (toReviewerDocumentEdit({
+              state: runtimeData.state,
+              stored: documentToUpdate,
+              sent: data,
+              propertiesSchema: addPropertiesSchemaToDocument(
+                documentToUpdate,
+                workflowDef.documentsSchema,
+              )?.propertiesSchema,
+            }) as typeof data)
+          : data),
         id: documentId,
       };
 
@@ -1210,13 +1240,15 @@ export class WorkflowService {
             transaction,
           );
 
-          this.workflowEventEmitter.emit('workflow.completed', {
-            runtimeData: updatedWorkflow,
-            state: updatedWorkflow.state,
-            //@ts-expect-error
-            entityId: updatedWorkflow.businessId || updatedWorkflow.endUserId,
-            correlationId,
-          });
+          if (workflowDef.name !== KYC_LINK_WORKFLOW_NAME) {
+            this.workflowEventEmitter.emit('workflow.completed', {
+              runtimeData: updatedWorkflow,
+              state: updatedWorkflow.state,
+              //@ts-expect-error
+              entityId: updatedWorkflow.businessId || updatedWorkflow.endUserId,
+              correlationId,
+            });
+          }
         }
       }
 
@@ -1270,7 +1302,7 @@ export class WorkflowService {
 
     const directorsDocuments = this.getDirectorsDocuments(context, directorId);
 
-    this.logger.log('directorsDocuments', { directorsDocuments });
+    this.logger.log('directorsDocuments', { count: directorsDocuments.length });
 
     directorsDocuments.forEach(document => {
       if (document?.id === documentUpdatePayload?.id) {
@@ -1423,9 +1455,26 @@ export class WorkflowService {
         transaction,
       )) as WorkflowRuntimeData & { assignee: User | null };
 
+      // A verification's product hears of its changes through a message of its own, which holds
+      // the status and nothing of the case (see collection-flow/verification/notifications).
+      // The events below feed the general webhooks, which send the whole case.
+      const isVerification = workflowDef.name === KYC_LINK_WORKFLOW_NAME;
+
+      if (isVerification) {
+        await recordStatusChange(transaction, {
+          verificationId: runtimeData.id,
+          projectId: runtimeData.projectId,
+          fromState: runtimeData.state,
+          toState: updatedResult.state,
+          context: updatedResult.context,
+        });
+      }
+
       if (isResolved) {
         this.logger.log('Workflow resolved', { id: workflowRuntimeId });
+      }
 
+      if (isResolved && !isVerification) {
         this.workflowEventEmitter.emit('workflow.completed', {
           runtimeData: updatedResult,
           state: currentState ?? updatedResult.state,
@@ -1435,7 +1484,7 @@ export class WorkflowService {
         });
       }
 
-      if (contextHasChanged) {
+      if (contextHasChanged && !isVerification) {
         this.workflowEventEmitter.emit('workflow.context.changed', {
           assignee: updatedResult.assignee,
           assignedAt: updatedResult.assignedAt,
@@ -1611,6 +1660,7 @@ export class WorkflowService {
         context,
         projectIds,
         currentProjectId,
+        transaction,
       );
       const entityType = context.entity.type === 'business' ? 'business' : 'endUser';
       const existingWorkflowRuntimeData =
@@ -1836,9 +1886,6 @@ export class WorkflowService {
         newWorkflowCreated = true;
       } else {
         // Updating existing workflow
-        this.logger.log('existing documents', existingWorkflowRuntimeData.context.documents);
-        this.logger.log('documents', contextToInsert.documents);
-
         contextToInsert.documents = assignIdToDocuments(contextToInsert.documents);
 
         const documentsWithPersistedImages = await this.copyDocumentsPagesFilesAndCreate(
@@ -1955,7 +2002,11 @@ export class WorkflowService {
     return await Promise.all(
       document?.pages?.map(async documentPage => {
         if (documentPage.ballerineFileId) {
-          return documentPage;
+          // A photo sent along as base64 is not kept readable in the case.
+          // @ts-ignore
+          return documentPage.provider === 'base64'
+            ? { ...documentPage, uri: 'data:,' }
+            : documentPage;
         }
 
         const documentId = document.id! || getDocumentId(document, false);
@@ -1987,6 +2038,10 @@ export class WorkflowService {
 
         return {
           ...documentPage,
+          // A page sent along as base64 holds the photo itself. It is stored as a file now, and
+          // does not stay readable in the case as well.
+          // @ts-ignore
+          ...(documentPage.provider === 'base64' && { uri: 'data:,' }),
           type: mimeType,
           ballerineFileId,
           fileName: persistedFile?.fileName,
@@ -1999,9 +2054,15 @@ export class WorkflowService {
     context: DefaultContextSchema,
     projectIds: TProjectIds,
     currentProjectId: TProjectId,
+    transaction?: PrismaTransaction,
   ) {
     const { entity } = context;
-    const entityId = await this.__tryToFetchExistingEntityId(entity, projectIds);
+    const entityId = await this.__tryToFetchExistingEntityId(
+      entity,
+      projectIds,
+      currentProjectId,
+      transaction,
+    );
 
     if (entityId) {
       return entityId;
@@ -2085,11 +2146,28 @@ export class WorkflowService {
       [p: string]: unknown;
     },
     projectIds: TProjectIds,
+    currentProjectId: TProjectId,
+    // The caller's: a person it just added is not seen outside it yet.
+    transaction: PrismaTransaction | PrismaService = this.prismaService,
   ): Promise<TEntityId | null> {
-    if (entity.ballerineEntityId) {
-      return entity.ballerineEntityId as TEntityId;
-    } else if ('data' in entity && isObject(entity.data) && entity.data.ballerineEntityId) {
-      return entity.data.ballerineEntityId as TEntityId;
+    const ballerineEntityId =
+      entity.ballerineEntityId ??
+      ('data' in entity && isObject(entity.data) ? entity.data.ballerineEntityId : undefined);
+
+    if (ballerineEntityId) {
+      // An existing person or business, named by its id: one of the case's own project. A
+      // case linked to someone else's would show their record to whoever opens it.
+      const where = { id: String(ballerineEntityId), projectId: currentProjectId };
+      const found =
+        entity.type === 'business'
+          ? await transaction.business.count({ where })
+          : await transaction.endUser.count({ where });
+
+      if (!found) {
+        throw new BadRequestException('The entity of the case was not found in its project.');
+      }
+
+      return String(ballerineEntityId) as TEntityId;
     } else if (!entity.id) {
       return null;
     } else {
@@ -2140,10 +2218,8 @@ export class WorkflowService {
 
     this.logger.warn('Workflow definition context validation failed', {
       errors: validate.errors,
-      errorData: validate.errors?.map(error => ({
-        path: error.instancePath,
-        value: get(context, error.instancePath.split('/').filter(Boolean)),
-      })),
+      // Where, not what: the values are a person's data.
+      errorPaths: validate.errors?.map(error => error.instancePath),
       workflowDefinitionId: workflowDefinition.id,
     });
   }
@@ -2578,7 +2654,10 @@ export class WorkflowService {
         );
       }
 
-      if (currentState !== workflowRuntimeData.state) {
+      if (
+        currentState !== workflowRuntimeData.state &&
+        workflowDefinition.name !== KYC_LINK_WORKFLOW_NAME
+      ) {
         this.workflowEventEmitter.emit('workflow.state.changed', {
           //@ts-expect-error
           entityId,
@@ -2879,6 +2958,17 @@ export class WorkflowService {
       { include: { assignee: true } },
       [projectId],
     )) as WorkflowRuntimeData & { assignee: User | null };
+    const workflowDefinition = await this.workflowDefinitionRepository.findById(
+      runtimeData.workflowDefinitionId,
+      {},
+      [projectId],
+    );
+
+    // The event feeds the general webhooks, which send the whole case.
+    if (workflowDefinition.name === KYC_LINK_WORKFLOW_NAME) {
+      throw new BadRequestException('A verification has no system events.');
+    }
+
     const correlationId = await this.getCorrelationIdFromWorkflow(runtimeData, [projectId]);
 
     this.workflowEventEmitter.emit(
@@ -2951,6 +3041,20 @@ export class WorkflowService {
   }) {
     return await this.prismaService.$transaction(
       async transaction => {
+        // This reading sends the document's photos to a service outside this deployment.
+        const isVerification = await transaction.workflowRuntimeData.count({
+          where: {
+            id: workflowRuntimeId,
+            workflowDefinition: { name: KYC_LINK_WORKFLOW_NAME },
+          },
+        });
+
+        if (isVerification) {
+          throw new BadRequestException(
+            'The photos of a verification are read by its own automatic checks only.',
+          );
+        }
+
         const customer = await this.customerService.getByProjectId(projectId);
 
         if (!customer.features?.[FEATURE_LIST.DOCUMENT_OCR]) {
@@ -2977,22 +3081,38 @@ export class WorkflowService {
             throw new BadRequestException('Cannot run document OCR on document without pages');
           }
 
-          const { signedUrl, mimeType, filePath } = await this.storageService.fetchFileContent({
+          const fetched = await this.storageService.fetchFileContent({
             id: ballerineFileId,
             format: 'signed-url',
             projectIds: [projectId],
           });
+          const { mimeType } = fetched;
 
-          if (signedUrl) {
+          if ('signedUrl' in fetched && fetched.signedUrl) {
             return {
               remote: {
-                imageUri: signedUrl,
+                imageUri: fetched.signedUrl,
                 mimeType,
               },
             };
           }
 
-          const base64String = this.storageService.fileToBase64(filePath!);
+          let base64String: string;
+
+          if (fetched.content) {
+            base64String = fetched.content.toString('base64');
+          } else {
+            const { filePath, isTemporaryCopy } = fetched as {
+              filePath: string;
+              isTemporaryCopy?: boolean;
+            };
+
+            try {
+              base64String = this.storageService.fileToBase64(filePath);
+            } finally {
+              await removeTemporaryCopy(filePath, isTemporaryCopy);
+            }
+          }
 
           return { base64: `data:${mimeType};base64,${base64String}` };
         });

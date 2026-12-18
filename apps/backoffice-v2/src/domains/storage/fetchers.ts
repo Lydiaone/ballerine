@@ -21,7 +21,8 @@ export const fetchFileSignedUrlById = async (fileId: string) => {
   const [res, error] = await apiClient({
     endpoint: `storage/content/${fileId}?format=signed-url`,
     method: Method.GET,
-    schema: z.object({ signedUrl: z.string() }),
+    // Null for a file that only the backend can read, since it is stored encrypted.
+    schema: z.object({ signedUrl: z.string().nullable() }),
   });
 
   return handleZodError(error, res);
@@ -48,7 +49,7 @@ export const fetchFileById = async ({
   if (withSignedUrl && fileInfo?.fileNameInBucket) {
     const res = await fetchFileSignedUrlById(fileInfo.id);
 
-    return res?.signedUrl;
+    if (res?.signedUrl) return res.signedUrl;
   }
 
   return await fetchFileContentById(fileInfo?.id);

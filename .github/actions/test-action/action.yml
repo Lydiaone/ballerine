@@ -41,6 +41,8 @@ runs:
         pnpm test -- --verbose false
       env:
         ENVIRONMENT_NAME: test
+        # Tests store files unencrypted on the runner's disk.
+        ALLOW_UNENCRYPTED_FILES: 'true'
         JEST_HTML_REPORTER_PAGE_TITLE: ${{ github.ref_name }}
 
     - name: Store test result

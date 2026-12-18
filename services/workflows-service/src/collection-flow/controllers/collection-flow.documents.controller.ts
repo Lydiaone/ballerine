@@ -17,10 +17,9 @@ import {
 import { ApiBody, ApiConsumes, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { TokenScope, type ITokenScope } from '@/common/decorators/token-scope.decorator';
 import { CollectionFlowDocumentsService } from '../services/collection-flow-documents.service';
-import { FILE_MAX_SIZE_IN_BYTE, FILE_SIZE_EXCEEDED_MSG, fileFilter } from '@/storage/file-filter';
+import { FILE_MAX_SIZE_IN_BYTE, FILE_SIZE_EXCEEDED_MSG } from '@/storage/file-filter';
 import { FileInterceptor } from '@nestjs/platform-express';
-import { getDiskStorage } from '@/storage/get-file-storage-manager';
-import { RemoveTempFileInterceptor } from '@/common/interceptors/remove-temp-file.interceptor';
+import { photoUpload } from '@/storage/get-file-storage-manager';
 import { CreateDocumentDto, CreateDocumentSchema } from '../dto/create-document.dto';
 import { FormDataValidationPipe } from '@/common/form-data-validation.pipe';
 import { CollectionFlowDocumentModel } from '../models/collection-flow-document.model';
@@ -49,13 +48,7 @@ const fileParsePipe = new ParseFilePipeBuilder()
     },
   });
 
-const fileUploadInterceptor = FileInterceptor('file', {
-  storage: getDiskStorage(),
-  limits: {
-    files: 1,
-  },
-  fileFilter: fileFilter,
-});
+const fileUploadInterceptor = FileInterceptor('file', photoUpload);
 
 @UseWorkflowAuthGuard()
 @ApiTags('Collection Flow Documents')
@@ -109,7 +102,7 @@ export class CollectionFlowDocumentsController {
     description: 'Attempted to create a document that already exists.',
   })
   @ApiResponse({ status: 500, description: 'Internal server error' })
-  @UseInterceptors(fileUploadInterceptor, RemoveTempFileInterceptor)
+  @UseInterceptors(fileUploadInterceptor)
   @Post()
   async createDocument(
     @TokenScope() tokenScope: ITokenScope,
@@ -154,7 +147,7 @@ export class CollectionFlowDocumentsController {
       'Re-uploading document with id is not allowed. Expected new version is not the latest version.',
   })
   @ApiResponse({ status: 500, description: 'Internal server error' })
-  @UseInterceptors(fileUploadInterceptor, RemoveTempFileInterceptor)
+  @UseInterceptors(fileUploadInterceptor)
   @Put(':documentId')
   async reuploadDocument(
     @TokenScope() tokenScope: ITokenScope,

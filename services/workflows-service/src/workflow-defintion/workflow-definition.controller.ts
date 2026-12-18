@@ -1,5 +1,6 @@
 import { ProjectIds } from '@/common/decorators/project-ids.decorator';
 import { UseCustomerAuthGuard } from '@/common/decorators/use-customer-auth-guard.decorator';
+import { AdminAuthGuard } from '@/common/guards/admin-auth.guard';
 import type { InputJsonValue, TProjectId, TProjectIds } from '@/types';
 import {
   CustomDataSchemaUpdateDto,
@@ -12,6 +13,7 @@ import { WorkflowDefinitionWhereUniqueInputSchema } from '@/workflow/dtos/workfl
 import * as common from '@nestjs/common';
 import { Controller } from '@nestjs/common';
 
+import { VerificationCaseGuard } from '@/collection-flow/verification/verification-case.guard';
 import { CurrentProject } from '@/common/decorators/current-project.decorator';
 import { ApiValidationErrorResponse } from '@/common/decorators/http/errors.decorator';
 import { isRecordNotFoundError } from '@/prisma/prisma.util';
@@ -29,6 +31,8 @@ export const WORKFLOW_DEFINITION_TAG = 'Workflow Definition';
 @ApiTags(WORKFLOW_DEFINITION_TAG)
 @ApiBearerAuth()
 @Controller('workflow-definition')
+// The verification workflow's definition is not changed, copied or given a new version here.
+@common.UseGuards(VerificationCaseGuard)
 export class WorkflowDefinitionController {
   constructor(protected readonly workflowDefinitionService: WorkflowDefinitionService) {}
 
@@ -123,7 +127,10 @@ export class WorkflowDefinitionController {
     ],
     response: Type.Any(),
   })
+  // Writing a definition is setting up the service, done with the admin key: a definition says
+  // what the workflow's plugins call, with which of the server's secrets.
   @common.Post('/:id/upgrade')
+  @common.UseGuards(AdminAuthGuard)
   async upgradeWorkflowDefinition(
     @common.Param('id') id: string,
     @common.Body() updateArgs: any,
@@ -183,6 +190,7 @@ export class WorkflowDefinitionController {
     response: Type.Any(),
   })
   @common.Post('/:id/copy')
+  @common.UseGuards(AdminAuthGuard)
   async copyWorkflowDefinition(
     @common.Param('id') id: string,
     @common.Body() body: any,
@@ -257,7 +265,7 @@ export class WorkflowDefinitionController {
     }
   }
 
-  @UseCustomerAuthGuard()
+  @common.UseGuards(AdminAuthGuard)
   @ApiResponse({
     status: 200,
     description: 'Workflow Definition - Input Context Custom Data Schema',
@@ -347,7 +355,7 @@ export class WorkflowDefinitionController {
   }
 
   @common.Put('/:id/documents-schema')
-  @UseCustomerAuthGuard()
+  @common.UseGuards(AdminAuthGuard)
   @Validate({
     request: [
       {
@@ -373,6 +381,7 @@ export class WorkflowDefinitionController {
   }
 
   @common.Put('/:id/definition')
+  @common.UseGuards(AdminAuthGuard)
   @common.HttpCode(200)
   async updateWorkflowDefinition(
     @common.Param('id') workflowDefinitionId: string,
@@ -391,6 +400,7 @@ export class WorkflowDefinitionController {
   }
 
   @common.Put('/:id/extensions')
+  @common.UseGuards(AdminAuthGuard)
   @common.HttpCode(200)
   async updateWorkflowDefinitionExtensions(
     @common.Param('id') workflowDefinitionId: string,

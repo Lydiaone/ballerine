@@ -1,3 +1,4 @@
+import { scrubBreadcrumb, scrubSentryEvent } from './sentry-scrub';
 import { ConfigService } from '@nestjs/config';
 import { Module, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import * as Sentry from '@sentry/node';
@@ -46,6 +47,11 @@ export class SentryModule implements OnModuleInit, OnModuleDestroy {
       enableTracing: true,
       sampleRate: 1.0,
       normalizeDepth: 15,
+      // Nothing leaves without passing through here: see sentry-scrub.ts.
+      sendDefaultPii: false,
+      beforeSend: event => scrubSentryEvent(event),
+      beforeSendTransaction: event => scrubSentryEvent(event),
+      beforeBreadcrumb: breadcrumb => scrubBreadcrumb(breadcrumb),
       integrations: [
         new Sentry.Integrations.OnUncaughtException(),
         new Sentry.Integrations.Http({ tracing: true }),

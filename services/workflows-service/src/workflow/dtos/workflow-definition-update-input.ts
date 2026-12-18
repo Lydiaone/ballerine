@@ -52,3 +52,24 @@ export class WorkflowDefinitionUpdateInput {
   @IsOptional()
   assigneeId?: string;
 }
+
+/**
+ * The fields of a case a PATCH may change, and nothing else of what was sent. The request body
+ * is not cut down to the fields above by validation, and the update writes whatever it is given:
+ * a case's config, for one, names the addresses its data and the webhook secret are sent to.
+ */
+export const toCaseUpdate = ({
+  state,
+  context,
+  status,
+  tags,
+  resolvedAt,
+  assigneeId,
+}: WorkflowDefinitionUpdateInput): WorkflowDefinitionUpdateInput => ({
+  ...(state !== undefined && { state }),
+  ...(context !== undefined && { context }),
+  ...(status !== undefined && { status }),
+  ...(tags !== undefined && { tags }),
+  ...(resolvedAt !== undefined && { resolvedAt }),
+  ...(assigneeId !== undefined && { assigneeId }),
+});

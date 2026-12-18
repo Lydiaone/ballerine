@@ -3,17 +3,26 @@ import { Inject, Injectable, LoggerService, OnModuleDestroy } from '@nestjs/comm
 import { ClsService } from 'nestjs-cls';
 import { setLogger } from '@ballerine/workflow-core';
 
+/** The names of the fields of what came with a log message, and none of their values. */
+export const toFieldNames = (data: unknown): LogPayload =>
+  typeof data === 'object' && data !== null && !Array.isArray(data)
+    ? { fields: Object.keys(data) }
+    : {};
+
 @Injectable()
 export class AppLoggerService implements LoggerService, OnModuleDestroy {
   constructor(
     @Inject('LOGGER') private readonly logger: IAppLogger,
     private readonly cls: ClsService,
   ) {
+    // The workflow engine logs whole cases with its messages, such as the context after every
+    // change: every name and document number of a person. Its messages are kept, and of what
+    // comes with them only the names of the fields.
     setLogger({
-      log: this.log.bind(this),
-      error: this.error.bind(this),
-      warn: this.warn.bind(this),
-      debug: this.debug.bind(this),
+      log: (message: string, data?: unknown) => this.log(message, toFieldNames(data)),
+      error: (message: unknown, data?: unknown) => this.error(message, toFieldNames(data)),
+      warn: (message: string, data?: unknown) => this.warn(message, toFieldNames(data)),
+      debug: (message: string, data?: unknown) => this.debug(message, toFieldNames(data)),
     });
   }
 

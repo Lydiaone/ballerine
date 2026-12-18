@@ -9,8 +9,9 @@ set -euo pipefail
 REPO_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
 SERVICE_DIR="$REPO_DIR/services/workflows-service"
 IMAGE=lydia-workflows-service:local
-NETWORK=lydia-backend-test
-DATABASE=lydia-backend-test-db
+# Named after this run, so several can run at once (for example one per --shard=1/3).
+NETWORK=lydia-backend-test-$$
+DATABASE=lydia-backend-test-db-$$
 
 if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
   docker build -f "$SERVICE_DIR/Dockerfile.source" -t "$IMAGE" "$SERVICE_DIR"
@@ -21,7 +22,6 @@ cleanup() {
   docker network rm "$NETWORK" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
-cleanup
 
 docker network create "$NETWORK" >/dev/null
 docker run -d --name "$DATABASE" --network "$NETWORK" --tmpfs /var/lib/postgresql/data \
@@ -38,7 +38,7 @@ done
 # available inside the container; the one above takes its place.
 docker run --rm --network "$NETWORK" \
   -e DB_URL="postgresql://test:test@$DATABASE:5432/test" \
-  -e SKIP_DB_SETUP_TEARDOWN=true -e LOG_LEVEL=error -e NODE_ENV=test -e CI=true \
+  -e SKIP_DB_SETUP_TEARDOWN=true -e ALLOW_UNENCRYPTED_FILES=true -e LOG_LEVEL=error -e NODE_ENV=test -e CI=true \
   -v "$SERVICE_DIR/src:/app/src:ro" -v "$SERVICE_DIR/scripts:/app/scripts:ro" \
   -v "$SERVICE_DIR/prisma:/app/prisma:ro" \
   -v "$SERVICE_DIR/jest.config.cjs:/app/jest.config.cjs:ro" \

@@ -2,7 +2,7 @@ import { ApiKeyRepository } from './api-key.repository';
 
 import { Injectable } from '@nestjs/common';
 import { ApiKey } from '@prisma/client';
-import { hashKey, generateHashedKey } from './utils';
+import { hashKey, generateHashedKey, KEY_MIN_LENGTH } from './utils';
 
 @Injectable()
 export class ApiKeyService {
@@ -26,6 +26,10 @@ export class ApiKeyService {
   }
 
   async find(apiKey: string) {
+    // Shorter than any API key, so not one. Hashing it throws, and every request passes here
+    // with whatever its Authorization header holds: a damaged link token would get a 500.
+    if (apiKey.length < KEY_MIN_LENGTH) return null;
+
     const hashedKey = await hashKey(apiKey);
 
     return await this.apiKeyRepository.findUnscoped(hashedKey);

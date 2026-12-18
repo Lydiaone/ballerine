@@ -45,14 +45,6 @@ usage() {
   exit 1
 }
 
-# POSTs JSON to the backend's integration API as the demo customer. The key is passed through a
-# file descriptor, not on curl's command line, where other users of the machine could see it.
-integration_api() {
-  curl -s -m 30 -X POST "$API_URL/external/workflows/$1" -H 'Content-Type: application/json' \
-    -H @<(printf 'Authorization: Bearer %s\n' "$(grep -m1 '^API_KEY=' "$DEPLOY_DIR/.env" | cut -d= -f2-)") \
-    -d "$2"
-}
-
 json_field() {
   sed -n "s/.*\"$1\":\"\([^\"]*\)\".*/\1/p"
 }
@@ -159,25 +151,24 @@ case "${1:-}" in
       echo "The backend is not running. Start it first: $0 start" >&2
       exit 1
     fi
-    # The two calls a product's backend makes: create the verification, then a token for its user.
+    # The one call a product's backend makes: create a verification for its user, get the link.
+    # The API key is passed through a file descriptor, not on curl's command line, where other
+    # users of the machine could see it.
     user_id="demo-user-$(date +%s)"
-    verification="$(integration_api run "{\"workflowId\":\"kyc-manual-review\",\"context\":{\"entity\":{\"type\":\"individual\",\"id\":\"$user_id\",\"data\":{\"firstName\":\"Demo\",\"lastName\":\"User\"}},\"documents\":[]}}")"
-    case_id="$(echo "$verification" | json_field workflowRuntimeId)"
-    end_user_id="$(echo "$verification" | json_field ballerineEntityId)"
-    if [ -z "$case_id" ] || [ -z "$end_user_id" ]; then
+    verification="$(curl -s -m 30 -X POST "$API_URL/external/verifications" -H 'Content-Type: application/json' \
+      -H @<(printf 'Authorization: Bearer %s\n' "$(grep -m1 '^API_KEY=' "$DEPLOY_DIR/.env" | cut -d= -f2-)") \
+      -d "{\"userId\":\"$user_id\",\"firstName\":\"Demo\",\"lastName\":\"User\"}")"
+    case_id="$(echo "$verification" | json_field id)"
+    link="$(echo "$verification" | json_field link)"
+    if [ -z "$case_id" ] || [ -z "$link" ]; then
       echo "Could not create a verification. The backend answered:" >&2
       echo "$verification" >&2
       exit 1
     fi
-    # "expiry" is in days.
-    token_request="{\"workflowRuntimeDataId\":\"$case_id\",\"endUserId\":\"$end_user_id\",\"expiry\":1}"
-    token="$(integration_api create-token "$token_request" | json_field token)"
-    if [ -z "$token" ]; then
-      echo "Could not create a token for case $case_id." >&2
-      exit 1
-    fi
     echo "Verification link for $user_id (case $case_id), valid for 24 hours:"
-    echo "$(cat "$KYC_ORIGIN_FILE" 2>/dev/null || echo http://localhost:5202)/#t=$token"
+    # The backend builds the link on the page address it is configured with. The page may be
+    # running on another one (see "kyc lan"), so the link is printed for where it runs now.
+    echo "$(cat "$KYC_ORIGIN_FILE" 2>/dev/null || echo http://localhost:5202)/#${link#*#}"
     ;;
   verification)
     # Builds and starts only the verification service; the rest of the stack is left as it is.

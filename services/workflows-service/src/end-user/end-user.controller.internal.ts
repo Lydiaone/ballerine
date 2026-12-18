@@ -9,6 +9,7 @@ import { plainToClass } from 'class-transformer';
 import type { Request } from 'express';
 // import * as nestAccessControl from 'nest-access-control';
 import { EndUserService } from './end-user.service';
+import { AdminAuthGuard } from '@/common/guards/admin-auth.guard';
 import { isRecordNotFoundError } from '@/prisma/prisma.util';
 import type { InputJsonValue, TProjectIds } from '@/types';
 import type { JsonValue } from 'type-fest';
@@ -21,7 +22,10 @@ export class EndUserControllerInternal {
     protected readonly service: EndUserService, // @nestAccessControl.InjectRolesBuilder() // protected readonly rolesBuilder: nestAccessControl.RolesBuilder,
   ) {}
 
+  // Every person of the project with their whole record; the Back Office does not use it, and a
+  // reviewer opens one person at a time (GET :id), which is recorded.
   @common.Get()
+  @common.UseGuards(AdminAuthGuard)
   @swagger.ApiOkResponse({ type: [EndUserModel] })
   @swagger.ApiForbiddenResponse()
   @ApiNestedQuery(EndUserFindManyArgs)

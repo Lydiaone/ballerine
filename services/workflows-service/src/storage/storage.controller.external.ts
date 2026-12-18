@@ -7,8 +7,9 @@ import type { Response } from 'express';
 // import * as nestAccessControl from 'nest-access-control';
 import { StorageService } from './storage.service';
 import * as errors from '../errors';
-import { fileFilter } from './file-filter';
-import { downloadFileFromS3, manageFileByProvider } from '@/storage/get-file-storage-manager';
+import { FILE_MAX_SIZE_IN_BYTE, fileFilter } from './file-filter';
+import { manageFileByProvider } from '@/storage/get-file-storage-manager';
+import { getBucketClient, readFromBucket } from '@/providers/file/file-provider/bucket';
 import { AwsS3FileConfig } from '@/providers/file/file-provider/aws-s3-file.config';
 import * as os from 'os';
 import * as path from 'path';
@@ -41,6 +42,7 @@ export class StorageControllerExternal {
     FileInterceptor('file', {
       storage: manageFileByProvider(process.env),
       fileFilter,
+      limits: { fileSize: FILE_MAX_SIZE_IN_BYTE },
     }),
   )
   @ApiConsumes('multipart/form-data')
@@ -130,13 +132,19 @@ export class StorageControllerExternal {
       customer = await this.customerService.getByProjectId(projectIds?.[0]);
     }
 
-    if (persistedFile.fileNameInBucket) {
-      const localFilePath = await downloadFileFromS3(
-        AwsS3FileConfig.getBucketName(process.env) as string,
-        persistedFile.fileNameInBucket,
-      );
+    // Handed over as a download: a stored file is never opened as a page under this address.
+    res.set('X-Content-Type-Options', 'nosniff');
+    // A person's photo is not kept in a cache along the way.
+    res.set('Cache-Control', 'no-store');
+    res.set('Content-Disposition', 'attachment');
 
-      return res.sendFile(localFilePath, { root: '/' });
+    if (persistedFile.fileNameInBucket) {
+      return res.send(
+        await readFromBucket(getBucketClient(), {
+          bucketName: AwsS3FileConfig.getBucketName(process.env) as string,
+          fileNameInBucket: persistedFile.fileNameInBucket,
+        }),
+      );
     } else {
       const root = path.parse(os.homedir()).root;
 

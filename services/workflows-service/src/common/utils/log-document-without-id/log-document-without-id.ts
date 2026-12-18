@@ -22,11 +22,10 @@ export const logDocumentWithoutId = ({
         workflowRuntimeDataId: workflowRuntimeData?.id,
         // @ts-expect-error - error from Prisma types fix
         workflowDefinitionId: workflowRuntimeData?.workflowDefinition?.id,
-        entity: {
-          id: workflowRuntimeData?.context?.entity?.id,
-          ballerineEntityId: workflowRuntimeData?.context?.entity?.ballerineEntityId,
-        },
-        document,
+        // Ids of ours only: the entity's own id can be a product's id of a person, and the
+        // document holds what was read from it.
+        ballerineEntityId: workflowRuntimeData?.context?.entity?.ballerineEntityId,
+        documentCategory: document?.category,
       });
     },
   );

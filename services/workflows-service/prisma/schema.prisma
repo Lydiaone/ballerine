@@ -302,6 +302,7 @@ model WorkflowRuntimeData {
   parentWorkflowRuntimeData WorkflowRuntimeData?       @relation("ParentChild", fields: [parentRuntimeDataId], references: [id])
   childWorkflowsRuntimeData WorkflowRuntimeData[]      @relation("ParentChild")
   WorkflowRuntimeDataToken  WorkflowRuntimeDataToken[]
+  VerificationNotification VerificationNotification[]
   alerts                    Alert[]
   documents                 Document[]
   logs                      WorkflowLog[]              @relation("WorkflowLogs")
@@ -448,6 +449,7 @@ model Project {
   documents                Document[]
   documentFiles            DocumentFile[]
   WorkflowRuntimeDataToken WorkflowRuntimeDataToken[]
+  VerificationNotification VerificationNotification[]
   TransactionRecord        TransactionRecord[]
   AlertDefinition          AlertDefinition[]
   Alert                    Alert[]
@@ -536,6 +538,57 @@ model WorkflowRuntimeDataToken {
   updatedAt             DateTime            @updatedAt
   expiresAt             DateTime
   deletedAt             DateTime?
+  /// When a verification was submitted through this token; set together with deletedAt.
+  usedAt                DateTime?
+}
+
+/// One change of a verification's status, and its delivery to the product's webhook.
+model VerificationNotification {
+  id                    String              @id @default(cuid())
+  workflowRuntimeDataId String
+  workflowRuntimeData   WorkflowRuntimeData @relation(fields: [workflowRuntimeDataId], references: [id], onDelete: Cascade)
+  projectId             String
+  project               Project             @relation(fields: [projectId], references: [id])
+  /// The status the verification changed to: submitted, resubmission_requested, approved, rejected.
+  status                String
+  /// What goes with the status, such as the photos a reviewer asked for again.
+  details               Json?
+  /// pending, delivered, failed (given up after every retry) or skipped (nowhere to send it).
+  state                 String              @default("pending")
+  /// Tries made so far.
+  attempts              Int                 @default(0)
+  nextAttemptAt         DateTime            @default(now())
+  /// Why the last try failed, as a short code such as http-500 or timeout.
+  lastError             String?
+  deliveredAt           DateTime?
+  createdAt             DateTime            @default(now())
+  updatedAt             DateTime            @updatedAt
+
+  @@index([state, nextAttemptAt])
+  @@index([workflowRuntimeDataId, createdAt])
+}
+
+/// Who looked at or deleted a verification, and when. Kept apart from the verification, with no
+/// link to it, so the record stays when the verification is deleted; it holds ids only, nothing
+/// about the person.
+model VerificationAuditEvent {
+  id             String   @id @default(cuid())
+  projectId      String
+  /// The verification's id, as the product and the status messages know it.
+  verificationId String
+  /// verification.viewed, verification.photo_viewed, verification.person_viewed or verification.deleted.
+  action         String
+  /// reviewer, product (its API key) or system (the service itself, such as the retention rule).
+  actorType      String
+  /// The reviewer's user id; empty for the product and the system.
+  actorId        String?
+  /// Ids that say what exactly, such as the file that was opened, or why it was deleted.
+  detail         Json?
+  createdAt      DateTime @default(now())
+
+  @@index([verificationId, createdAt])
+  @@index([projectId, createdAt])
+  @@index([actorId, createdAt])
 }
 
 enum DataVersionStatus {

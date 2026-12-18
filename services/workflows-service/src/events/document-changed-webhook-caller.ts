@@ -101,7 +101,7 @@ export class DocumentChangedWebhookCaller {
         if (!page?.type) {
           this.logger.warn('No document page type found', {
             workflowRuntimeDataId: data.updatedRuntimeData.id,
-            document: doc,
+            documentId: doc.id,
           });
 
           return;
@@ -112,7 +112,7 @@ export class DocumentChangedWebhookCaller {
         if (!formattedType) {
           this.logger.warn('No formatted document page type found', {
             workflowRuntimeDataId: data.updatedRuntimeData.id,
-            document: doc,
+            documentId: doc.id,
           });
 
           return;

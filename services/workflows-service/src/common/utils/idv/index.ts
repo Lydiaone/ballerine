@@ -1,6 +1,4 @@
 import { getFileMetadata } from '@/common/get-file-metadata/get-file-metadata';
-import fs from 'fs';
-import * as tmp from 'tmp';
 
 export type TIndividualVerificationData = {
   document: {
@@ -143,19 +141,15 @@ export const handleIndividualVerificationDocuments = async ({
   }> = [];
 
   for (const kycDocumentImage of kycDocumentImages) {
-    const tmpFile = tmp.fileSync({ keep: false }).name;
     const base64ImageContent = kycDocumentImage.content.split(',')[1];
     const buffer = Buffer.from(base64ImageContent as string, 'base64');
     const fileType = await getFileMetadata({
       file: buffer,
     });
-    const fileWithExtension = `${tmpFile}${fileType?.extension ? `.${fileType?.extension}` : ''}`;
-
-    fs.writeFileSync(fileWithExtension, buffer);
 
     documentPages.push({
-      uri: `file://${fileWithExtension}`,
-      provider: 'file-system',
+      uri: base64ImageContent as string,
+      provider: 'base64',
       type: fileType?.mimeType,
       metadata: {
         side: kycDocumentImage.context?.replace('document-', ''),

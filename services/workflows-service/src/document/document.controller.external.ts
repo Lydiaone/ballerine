@@ -17,11 +17,11 @@ import { ApiBearerAuth, ApiForbiddenResponse, ApiResponse, ApiTags } from '@nest
 import { type Static, Type } from '@sinclair/typebox';
 import { Validate } from 'ballerine-nestjs-typebox';
 
+import { VerificationDocumentsGuard } from '@/collection-flow/verification/verification-documents.guard';
 import { CurrentProject } from '@/common/decorators/current-project.decorator';
-import { RemoveTempFileInterceptor } from '@/common/interceptors/remove-temp-file.interceptor';
 import { DocumentFileJsonSchema } from '@/document-file/dtos/document-file.dto';
-import { FILE_MAX_SIZE_IN_BYTE, FILE_SIZE_EXCEEDED_MSG, fileFilter } from '@/storage/file-filter';
-import { getDiskStorage } from '@/storage/get-file-storage-manager';
+import { FILE_MAX_SIZE_IN_BYTE, FILE_SIZE_EXCEEDED_MSG } from '@/storage/file-filter';
+import { photoUpload } from '@/storage/get-file-storage-manager';
 import type { TProjectId } from '@/types';
 import * as z from 'zod';
 import { DocumentService } from './document.service';
@@ -54,18 +54,13 @@ const RequestUploadSchema = Type.Object({
 @ApiTags('Documents')
 @Controller('external/documents')
 export class DocumentControllerExternal {
-  constructor(protected readonly documentService: DocumentService) {}
+  constructor(
+    protected readonly documentService: DocumentService,
+    // Every route names what it touches to this first: verifications are not reached through here.
+    protected readonly verificationDocumentsGuard: VerificationDocumentsGuard,
+  ) {}
 
-  @UseInterceptors(
-    FileInterceptor('file', {
-      storage: getDiskStorage(),
-      limits: {
-        files: 1,
-      },
-      fileFilter,
-    }),
-    RemoveTempFileInterceptor,
-  )
+  @UseInterceptors(FileInterceptor('file', photoUpload))
   @Post()
   @ApiResponse({
     status: 200,
@@ -108,6 +103,10 @@ export class DocumentControllerExternal {
     file: Express.Multer.File,
     @CurrentProject() projectId: string,
   ) {
+    await this.verificationDocumentsGuard.assertOutsideVerifications({
+      caseIds: [data.workflowRuntimeDataId],
+    });
+
     const metadata = DocumentFileJsonSchema.parse(data.metadata);
     const properties = z
       .preprocess(value => {
@@ -156,6 +155,8 @@ export class DocumentControllerExternal {
     @Param('workflowId') workflowId: string,
     @CurrentProject() projectId: TProjectId,
   ) {
+    await this.verificationDocumentsGuard.assertOutsideVerifications({ caseIds: [workflowId] });
+
     return await this.documentService.getDocumentTrackerByWorkflowId(projectId, workflowId);
   }
 
@@ -179,6 +180,8 @@ export class DocumentControllerExternal {
     @Body() { workflowId, documents }: Static<typeof RequestUploadSchema>,
     @CurrentProject() projectId: TProjectId,
   ) {
+    await this.verificationDocumentsGuard.assertOutsideVerifications({ caseIds: [workflowId] });
+
     return await this.documentService.requestDocumentsByIds(projectId, workflowId, documents);
   }
 
@@ -208,6 +211,10 @@ export class DocumentControllerExternal {
     @Param('workflowRuntimeDataId') workflowRuntimeDataId: string,
     @CurrentProject() projectId: string,
   ) {
+    await this.verificationDocumentsGuard.assertOutsideVerifications({
+      caseIds: [workflowRuntimeDataId],
+    });
+
     return await this.documentService.getByEntityIdAndWorkflowId(entityId, workflowRuntimeDataId, [
       projectId,
     ]);
@@ -239,6 +246,10 @@ export class DocumentControllerExternal {
     @Param('workflowRuntimeDataId') workflowRuntimeDataId: string,
     @CurrentProject() projectId: string,
   ) {
+    await this.verificationDocumentsGuard.assertOutsideVerifications({
+      caseIds: [workflowRuntimeDataId],
+    });
+
     const entityIdsArray = entityIds.split(',');
 
     return this.documentService.getByEntityIdsAndWorkflowId(entityIdsArray, workflowRuntimeDataId, [
@@ -271,6 +282,8 @@ export class DocumentControllerExternal {
     @Body() data: Static<typeof UpdateDocumentSchema>,
     @CurrentProject() projectId: string,
   ) {
+    await this.verificationDocumentsGuard.assertOutsideVerifications({ documentIds: [documentId] });
+
     return await this.documentService.updateById(documentId, [projectId], data);
   }
 
@@ -299,19 +312,12 @@ export class DocumentControllerExternal {
     @Body() data: Static<typeof UpdateDocumentDecisionSchema>,
     @CurrentProject() projectId: string,
   ) {
+    await this.verificationDocumentsGuard.assertOutsideVerifications({ documentIds: [documentId] });
+
     return await this.documentService.updateDocumentDecisionById(documentId, [projectId], data);
   }
 
-  @UseInterceptors(
-    FileInterceptor('file', {
-      storage: getDiskStorage(),
-      limits: {
-        files: 1,
-      },
-      fileFilter,
-    }),
-    RemoveTempFileInterceptor,
-  )
+  @UseInterceptors(FileInterceptor('file', photoUpload))
   @Post('/:workflowRuntimeDataId/:fileId')
   @ApiResponse({
     status: 200,
@@ -351,6 +357,11 @@ export class DocumentControllerExternal {
     file: Express.Multer.File,
     @CurrentProject() projectId: string,
   ) {
+    await this.verificationDocumentsGuard.assertOutsideVerifications({
+      caseIds: [workflowRuntimeDataId],
+      documentFileIds: [fileId],
+    });
+
     return await this.documentService.reuploadDocumentFileById(
       fileId,
       workflowRuntimeDataId,
@@ -378,6 +389,8 @@ export class DocumentControllerExternal {
     @Body() { ids }: Static<typeof DeleteDocumentsSchema>,
     @CurrentProject() projectId: string,
   ) {
+    await this.verificationDocumentsGuard.assertOutsideVerifications({ documentIds: ids });
+
     return await this.documentService.deleteByIds(ids, [projectId]);
   }
 
@@ -407,6 +420,8 @@ export class DocumentControllerExternal {
     },
     @CurrentProject() projectId: string,
   ) {
+    await this.verificationDocumentsGuard.assertOutsideVerifications({ documentIds: data.ids });
+
     await this.documentService.updateDocumentsDecisionByIds(data.ids, [projectId], {
       decision: data.decision,
     });

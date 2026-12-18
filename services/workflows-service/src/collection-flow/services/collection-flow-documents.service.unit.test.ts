@@ -30,7 +30,8 @@ const myCase = {
   endUserId: 'end-user-mine',
   businessId: null,
   status: 'active',
-  tags: ['manual_review'],
+  // Waiting for the person: they have not handed it in yet.
+  state: 'awaiting_capture',
   context: { documents: [] as unknown[] },
 };
 
@@ -73,6 +74,8 @@ const setup = () => {
   const documentFileRepository = { deleteByDocumentId: jest.fn() };
   const prismaService = {
     $transaction: (run: (transaction: unknown) => unknown) => run(prismaService),
+    // The lock a re-upload takes on its case: the case is there.
+    $queryRaw: jest.fn().mockResolvedValue([{ id: MY_CASE }]),
     workflowRuntimeData: {
       findFirst: jest.fn().mockResolvedValue(myCase),
     },
@@ -96,7 +99,12 @@ const setup = () => {
   };
 };
 
-const file = {} as Express.Multer.File;
+// The first bytes of a JPEG: an upload is taken for what its content is.
+const file = {
+  buffer: Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01]),
+  originalname: 'passport_front.jpeg',
+  mimetype: 'text/html',
+} as Express.Multer.File;
 
 describe('CollectionFlowDocumentsService: one case cannot reach another case', () => {
   it('does not show a document of another case', async () => {
@@ -203,6 +211,26 @@ describe('CollectionFlowDocumentsService: one case cannot reach another case', (
   });
 });
 
+describe('CollectionFlowDocumentsService: a photo for a case that is gone', () => {
+  it('is refused before anything is stored', async () => {
+    const { service, prismaService, documentService } = setup();
+
+    prismaService.$queryRaw.mockResolvedValue([]);
+
+    await expect(
+      service.reuploadDocument({
+        documentId: myDocument.id,
+        file,
+        metadata: { type: 'document', variant: 'front', page: 1 } as never,
+        workflowId: MY_CASE,
+        projectId: PROJECT,
+      }),
+    ).rejects.toThrow(NotFoundException);
+    expect(documentService.createDocumentFile).not.toHaveBeenCalled();
+    expect(documentService.create).not.toHaveBeenCalled();
+  });
+});
+
 describe('CollectionFlowDocumentsService: what was decided on stays as it was', () => {
   const reupload = (service: CollectionFlowDocumentsService) =>
     service.reuploadDocument({
@@ -235,8 +263,18 @@ describe('CollectionFlowDocumentsService: what was decided on stays as it was', 
       listing,
       { ...myCase, id: MY_CASE, ...lockedCase } as never,
       PROJECT,
-      {} as never,
+      {
+        workflowRuntimeData: {
+          findFirst: jest.fn().mockResolvedValue({ workflowDefinition: caseDefinition }),
+        },
+      } as never,
     );
+  // The workflow of the case; a verification takes only the documents its definition describes.
+  let caseDefinition: { name: string; documentsSchema?: unknown };
+
+  beforeEach(() => {
+    caseDefinition = { name: 'some_workflow' };
+  });
   const expectNothingReplaced = ({
     documentService,
     documentFileRepository,
@@ -249,6 +287,46 @@ describe('CollectionFlowDocumentsService: what was decided on stays as it was', 
 
   afterEach(() => {
     delete process.env.KYB_COLLECTION_FLOW_ENABLED;
+  });
+
+  describe('a verification', () => {
+    const verification = (context: unknown) => ({
+      ...myCase,
+      context,
+      workflowDefinition: { name: 'kyc_link' },
+    });
+
+    it('takes no photo before the person agreed to it', async () => {
+      const context = setup();
+
+      context.documentRepository.findByIdWithFiles.mockResolvedValue(myDocument);
+      context.prismaService.workflowRuntimeData.findFirst.mockResolvedValue(
+        verification({ documents: [] }),
+      );
+
+      await expect(create(context.service)).rejects.toThrow(/not agreed yet/);
+      await expect(reupload(context.service)).rejects.toThrow(/not agreed yet/);
+      expect(context.documentService.create).not.toHaveBeenCalled();
+      expectNothingReplaced(context);
+    });
+
+    it('takes photos once the person agreed', async () => {
+      const context = setup();
+
+      context.documentRepository.findByIdWithFiles.mockResolvedValue(myDocument);
+      context.prismaService.workflowRuntimeData.findFirst.mockResolvedValue(
+        verification({
+          documents: [],
+          metadata: { consent: { givenAt: '2026-12-11T12:00:00.000Z', version: '2026-12-11' } },
+        }),
+      );
+
+      await create(context.service);
+      await reupload(context.service);
+
+      expect(context.documentService.create).toHaveBeenCalledTimes(1);
+      expect(context.documentService.createDocumentFile).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('replaces the photo of a document nobody decided on', async () => {
@@ -282,7 +360,7 @@ describe('CollectionFlowDocumentsService: what was decided on stays as it was', 
       context: {
         documents: [
           {
-            id: 'passport/passport',
+            id: 'passport~passport',
             decision: { status: 'approved' },
             pages: [{ ballerineFileId: 'file-1' }],
           },
@@ -307,21 +385,21 @@ describe('CollectionFlowDocumentsService: what was decided on stays as it was', 
     expectNothingReplaced(context);
   });
 
-  it.each(['approved', 'rejected'])(
+  it.each(['manual_review', 'approved', 'rejected'])(
     'takes no documents for a case that reached %s, even if it was left open',
-    async tag => {
+    async state => {
       const context = setup();
 
       context.documentRepository.findByIdWithFiles.mockResolvedValue(myDocument);
       context.documentRepository.findManyWithFiles.mockResolvedValue([myDocument]);
       context.prismaService.workflowRuntimeData.findFirst.mockResolvedValue({
         ...myCase,
-        tags: [tag],
+        state,
       });
 
       await expect(create(context.service)).rejects.toThrow(ConflictException);
       await expect(reupload(context.service)).rejects.toThrow(ConflictException);
-      await expect(submitList(context.service, { tags: [tag] })).rejects.toThrow(ConflictException);
+      await expect(submitList(context.service, { state })).rejects.toThrow(ConflictException);
       expectNothingReplaced(context);
     },
   );
@@ -359,7 +437,7 @@ describe('CollectionFlowDocumentsService: what was decided on stays as it was', 
         documents: [
           fromIntegrator,
           {
-            id: 'passport/passport',
+            id: 'passport~passport',
             decision: { status: 'revision' },
             properties: { firstName: 'Old' },
             pages: [{ ballerineFileId: 'file-old' }],
@@ -371,11 +449,67 @@ describe('CollectionFlowDocumentsService: what was decided on stays as it was', 
     expect(documents).toHaveLength(2);
     expect(documents[0]).toBe(fromIntegrator);
     expect(documents[1]).toMatchObject({
-      id: 'passport/passport',
+      id: 'passport~passport',
       properties: {},
       pages: [{ ballerineFileId: 'file-1' }],
     });
     expect(documents[1]).not.toHaveProperty('decision');
+  });
+
+  it("takes only the documents a verification's workflow describes", async () => {
+    const context = setup();
+
+    context.documentRepository.findManyWithFiles.mockResolvedValue([myDocument]);
+    caseDefinition = {
+      name: 'kyc_link',
+      documentsSchema: [
+        {
+          category: 'passport',
+          type: 'passport',
+          issuer: { country: 'ZZ' },
+          issuingVersion: 1,
+          version: 1,
+        },
+      ],
+    };
+
+    await expect(submitList(context.service)).resolves.toMatchObject({
+      documents: [{ id: 'passport~passport' }],
+    });
+
+    caseDefinition = {
+      name: 'kyc_link',
+      documentsSchema: [
+        {
+          category: 'id_card',
+          type: 'id_card',
+          issuer: { country: 'ZZ' },
+          issuingVersion: 1,
+          version: 1,
+        },
+      ],
+    };
+
+    await expect(submitList(context.service)).rejects.toThrow(/takes no document of the kind/);
+  });
+
+  it('refuses an upload that is not a photo or a PDF by its content', async () => {
+    const context = setup();
+    const page = {
+      buffer: Buffer.from('<!doctype html><script src="/x"></script>'),
+      originalname: 'photo.jpg',
+      mimetype: 'image/jpeg',
+    } as Express.Multer.File;
+
+    await expect(
+      context.service.createDocument({
+        data: { endUserId: 'end-user-mine', category: 'passport', type: 'passport' } as never,
+        file: page,
+        workflowId: MY_CASE,
+        projectId: PROJECT,
+      }),
+    ).rejects.toThrow(/File type not supported/);
+    expect(context.documentService.create).not.toHaveBeenCalled();
   });
 
   it('refuses new photos for a document the reviewer already approved in the case', async () => {
@@ -388,7 +522,7 @@ describe('CollectionFlowDocumentsService: what was decided on stays as it was', 
         context: {
           documents: [
             {
-              id: 'passport/passport',
+              id: 'passport~passport',
               decision: { status: 'approved' },
               pages: [{ ballerineFileId: 'file-old' }],
             },

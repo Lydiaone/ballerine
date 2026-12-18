@@ -2,8 +2,16 @@ import z from 'zod';
 
 import { hashKey } from '@/customer/api-key/utils';
 import { serverEnvSchema } from '@/env';
+import { AwsS3FileConfig } from '@/providers/file/file-provider/aws-s3-file.config';
 
-export const validate = async (config: Record<string, unknown>) => {
+export const validate = (config: Record<string, unknown>) => {
+  // Thrown here and not in the promise below, so that nothing is set up before it.
+  AwsS3FileConfig.assertSafe(process.env);
+
+  return validateConfig(config);
+};
+
+const validateConfig = async (config: Record<string, unknown>) => {
   const zodEnvSchema = z
     .object(serverEnvSchema)
     .refine(data => data.HASHING_KEY_SECRET || data.HASHING_KEY_SECRET_BASE64, {

@@ -69,10 +69,11 @@ export const interceptAxiosRequests = (
       return response;
     }
 
+    // Not the answer's body: it can be anything a service sent back about a person.
     logger.debug?.('Axios outgoing response interceptor', {
       component,
-      data: response.data,
-      url: response.config.url,
+      status: response.status,
+      url: response.config.url?.split('?')[0],
       method: response.config.method?.toUpperCase(),
       // TODO: should we add also response's headers?
     });

@@ -13,6 +13,7 @@ import { env } from '@/env';
 import { json, NextFunction, Request, Response, urlencoded } from 'express';
 import { ClsMiddleware } from 'nestjs-cls';
 import * as Sentry from '@sentry/node';
+import { SENTRY_REQUEST_DATA } from '@/sentry/sentry-scrub';
 import { ConfigService } from '@nestjs/config';
 import { AppLoggerService } from './common/app-logger/app-logger.service';
 import { exceptionValidationFactory } from './errors';
@@ -66,7 +67,7 @@ const main = async () => {
   app.use(new ClsMiddleware({}).use);
 
   if (configService.get('SENTRY_DSN')) {
-    app.use(Sentry.Handlers.requestHandler());
+    app.use(Sentry.Handlers.requestHandler(SENTRY_REQUEST_DATA));
     app.use(Sentry.Handlers.tracingHandler());
   }
 

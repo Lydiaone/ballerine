@@ -1,3 +1,4 @@
+import { VerificationCaseGuard } from '@/collection-flow/verification/verification-case.guard';
 import { CaseManagementService } from '@/case-management/case-management.service';
 import { AppLoggerService } from '@/common/app-logger/app-logger.service';
 import { CurrentProject } from '@/common/decorators/current-project.decorator';
@@ -11,6 +12,7 @@ import { WorkflowService } from '@/workflow/workflow.service';
 import * as common from '@nestjs/common';
 import {
   Body,
+  BadRequestException,
   Controller,
   ForbiddenException,
   Get,
@@ -58,6 +60,7 @@ export class CaseManagementController {
   @ApiOkResponse()
   @HttpCode(200)
   @ApiForbiddenResponse({ type: ForbiddenException })
+  @common.UseGuards(VerificationCaseGuard)
   async createCase(
     @Body() body: WorkflowRunDto,
     @UserData() authenticatedEntity: AuthenticatedEntity,
@@ -65,6 +68,12 @@ export class CaseManagementController {
     @CurrentProject() currentProjectId: TProjectId,
   ) {
     assertIsValidProjectIds(projectIds);
+
+    // A case's configuration names, among other things, the addresses its data is sent to, with
+    // the product's webhook secret. It comes from the workflow, not from whoever opens the case.
+    if (body.config !== undefined) {
+      throw new BadRequestException('A case takes its configuration from its workflow.');
+    }
 
     const result = await this.caseManagementService.create(body, projectIds, currentProjectId);
 

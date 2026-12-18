@@ -1,3 +1,4 @@
+import { AdminAuthGuard } from '@/common/guards/admin-auth.guard';
 import * as common from '@nestjs/common';
 import { UsePipes } from '@nestjs/common';
 import * as swagger from '@nestjs/swagger';
@@ -88,7 +89,11 @@ export class FilterControllerExternal {
     }
   }
 
+  // A filter is a query over cases, their context included, whose count every case list shows:
+  // made by whoever sets up the service (the admin key), never by a reviewer, who could probe
+  // the people's data with one.
   @common.Post()
+  @common.UseGuards(AdminAuthGuard)
   @swagger.ApiCreatedResponse({ type: FilterModel })
   @swagger.ApiForbiddenResponse()
   @UsePipes(new ZodValidationPipe(FilterCreateSchema, 'body'))

@@ -3,6 +3,14 @@ import { Injectable } from '@nestjs/common';
 import type { PrismaTransaction, TProjectId } from '@/types';
 import { PrismaService } from '@/prisma/prisma.service';
 
+// Tokens are UUIDs, and the database refuses to compare the column with anything else. Text
+// that cannot be a token is answered as "no such token" before it gets there; otherwise any
+// request with a made-up Authorization value would end in a server error.
+const TOKEN_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export const isTokenFormat = (token: unknown): token is string =>
+  typeof token === 'string' && TOKEN_PATTERN.test(token);
+
 @Injectable()
 export class WorkflowTokenRepository {
   constructor(private readonly prismaService: PrismaService) {}
@@ -45,6 +53,8 @@ export class WorkflowTokenRepository {
   }
 
   async findByTokenUnscoped(token: string) {
+    if (!isTokenFormat(token)) return null;
+
     return await this.prismaService.workflowRuntimeDataToken.findFirst({
       where: {
         token,
@@ -54,6 +64,8 @@ export class WorkflowTokenRepository {
   }
 
   async findByTokenWithExpiredUnscoped(token: string) {
+    if (!isTokenFormat(token)) return null;
+
     return await this.prismaService.workflowRuntimeDataToken.findFirst({
       where: {
         token,
@@ -63,6 +75,8 @@ export class WorkflowTokenRepository {
   }
 
   async deleteByTokenUnscoped(token: string) {
+    if (!isTokenFormat(token)) return { count: 0 };
+
     return await this.prismaService.workflowRuntimeDataToken.updateMany({
       data: {
         deletedAt: new Date(),

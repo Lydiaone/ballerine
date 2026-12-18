@@ -5,6 +5,7 @@ import { CanActivate, ExecutionContext, Injectable, UnauthorizedException } from
 import { AuthenticatedEntity, TProjectIds } from '@/types';
 import { WorkflowService } from '@/workflow/workflow.service';
 import { WorkflowTokenService } from '@/auth/workflow-token/workflow-token.service';
+import { isKybCollectionFlowEnabled } from '@/collection-flow/kyb-collection-flow.guard';
 
 @Injectable()
 export class WorkflowAuthGuard implements CanActivate {
@@ -29,7 +30,10 @@ export class WorkflowAuthGuard implements CanActivate {
         ? req.query['workflowId']
         : null;
 
-    return isSessionAuthenticated && workflowId
+    // In the KYB flow a reviewer or integrator can act for the person by naming the case.
+    // Elsewhere only the person's own link token opens these endpoints: a reviewer who could
+    // upload photos and hand a case in could then approve their own upload.
+    return isKybCollectionFlowEnabled() && isSessionAuthenticated && workflowId
       ? await this.checkWorkflowIdAuthentication(workflowId, authenticatedEntity, context)
       : await this.checkTokenAuthentication(context);
   }

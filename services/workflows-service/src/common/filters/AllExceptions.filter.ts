@@ -7,6 +7,35 @@ import { ValidationError } from '@/errors';
 import { inspect } from 'node:util';
 import { getReqMetadataObj } from '../utils/request-response/request';
 
+/**
+ * What is logged of an error. A client error's answer is what the client was told, and holds no
+ * values. A server error's cause is logged by its kind, code and where it happened: its message
+ * can quote what was being written, such as a database row.
+ */
+const describeError = (status: number, response: unknown) => {
+  if (status < 500) return inspect(response);
+
+  const cause =
+    typeof response === 'object' && response !== null
+      ? (response as { cause?: unknown }).cause
+      : undefined;
+
+  if (!(cause instanceof Error)) return 'Internal server error';
+
+  const { code } = cause as { code?: unknown };
+
+  return {
+    cause: cause.name,
+    ...(typeof code === 'string' && { code }),
+    // Only the frames: a message of several lines continues into the stack text.
+    stack: cause.stack
+      ?.split('\n')
+      .filter(line => line.trimStart().startsWith('at '))
+      .slice(0, 7)
+      .join('\n'),
+  };
+};
+
 @Catch()
 export class AllExceptionsFilter extends BaseExceptionFilter {
   constructor(private readonly logger: AppLoggerService, applicationRef?: HttpAdapterHost) {
@@ -73,7 +102,7 @@ export class AllExceptionsFilter extends BaseExceptionFilter {
     this.logger.error(message, {
       name: error.name,
       status,
-      error: inspect(errorRes),
+      error: describeError(status, errorRes),
       message: error.message,
       responseTime: Date.now() - request.startTime,
       ...getReqMetadataObj(request),

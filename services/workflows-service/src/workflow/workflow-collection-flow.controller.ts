@@ -1,6 +1,7 @@
 import { CollectionFlowStateService } from '@/collection-flow/services/collection-flow-state.service';
 import { CollectionFlowMissingException } from '@/collection-flow/exceptions/collection-flow-missing.exception';
 import { AppLoggerService } from '@/common/app-logger/app-logger.service';
+import { VerificationCaseGuard } from '@/collection-flow/verification/verification-case.guard';
 import { CurrentProject } from '@/common/decorators/current-project.decorator';
 import type { TProjectId } from '@/types';
 import * as common from '@nestjs/common';
@@ -13,6 +14,7 @@ export const WORKFLOW_TAG = 'WorkflowsCollectionFlow';
 @swagger.ApiBearerAuth()
 @swagger.ApiTags(WORKFLOW_TAG)
 @common.Controller('external/workflows/collection-flow')
+@common.UseGuards(VerificationCaseGuard)
 export class WorkflowCollectionFlowController {
   constructor(
     protected readonly collectionFlowStateService: CollectionFlowStateService,

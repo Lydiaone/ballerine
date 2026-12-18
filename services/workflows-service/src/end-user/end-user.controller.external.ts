@@ -86,7 +86,9 @@ export class EndUserControllerExternal {
     };
   }
 
+  // Every person of the project with their whole record: for the product's key only.
   @common.Get()
+  @UseCustomerAuthGuard()
   @swagger.ApiOkResponse({ type: [EndUserModel] })
   @swagger.ApiForbiddenResponse()
   @ApiNestedQuery(EndUserFindManyArgs)

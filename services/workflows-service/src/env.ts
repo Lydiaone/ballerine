@@ -60,6 +60,18 @@ export const serverEnvSchema = {
   AWS_S3_BUCKET_NAME: z.string().optional(),
   AWS_S3_BUCKET_KEY: z.string().optional(),
   AWS_S3_BUCKET_SECRET: z.string().optional(),
+  AWS_S3_ENDPOINT: z
+    .string()
+    .optional()
+    .describe('Address of an S3-compatible storage other than Amazon S3'),
+  FILE_ENCRYPTION_KEYS: z
+    .string()
+    .optional()
+    .describe('Keys that encrypt stored files, as id:key, the current one first'),
+  ALLOW_UNENCRYPTED_FILES: z
+    .string()
+    .optional()
+    .describe('"true" allows storing files unencrypted, on a developer machine'),
   API_KEY: z.string(),
   SENTRY_DSN: z.string().nullable().optional(),
   RELEASE: z.string().nullable().optional(),

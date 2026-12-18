@@ -108,6 +108,10 @@ export class IncomingWebhooksService {
       projectIds: [projectId],
       currentProjectId: projectId,
     });
-    this.logger.log(`Created workflow for AML hits`, { workflow });
+    // Ids only: the new workflow's context holds the person and what the screening found.
+    this.logger.log(`Created workflow for AML hits`, {
+      endUserId,
+      workflowIds: workflow.map(({ workflowRuntimeData }) => workflowRuntimeData.id),
+    });
   }
 }

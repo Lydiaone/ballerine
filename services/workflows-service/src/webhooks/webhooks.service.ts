@@ -99,7 +99,8 @@ export class WebhooksService implements OnModuleInit {
 
           if (isAxiosError(error)) {
             const webhookError = new WebhookError('Webhook request failed');
-            webhookError.cause = error;
+            // Not the request error itself: logged, it writes out the request, with the secret
+            // in its headers and the whole case in its body.
             webhookError.statusCode = error.response?.status;
             webhookError.responseData = error.response?.data;
             webhookError.headers = error.response?.headers;
@@ -201,12 +202,8 @@ export class WebhooksService implements OnModuleInit {
           jobName: name,
           url: requestData.url,
           method: requestData.method,
-          originalError: {
-            message: (error as Error).message,
-            stack: (error as Error).stack,
-            name: (error as Error).name,
-          },
-          jobData: requestData,
+          originalError: { name: (error as Error).name },
+          // Not the request itself: it holds the secret in its headers and the case in its body.
         };
 
         this.logger.error(

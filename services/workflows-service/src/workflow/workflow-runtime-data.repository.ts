@@ -17,6 +17,8 @@ import { merge } from 'lodash';
 import { WorkflowRuntimeDataActorService } from '@/workflow/workflow-runtime-data-actor.service';
 import { AnalyticsService, EventNamesMap } from '@/common/analytics-logger/analytics.service';
 import { CustomerService } from '@/customer/customer.service';
+import { jsonbDeepMerge } from '@/common/utils/jsonb-deep-merge/jsonb-deep-merge';
+import { defaultPrismaTransactionOptions } from '@/prisma/prisma.util';
 
 /**
  * Columns that are related to the state of the workflow runtime data.
@@ -450,14 +452,36 @@ export class WorkflowRuntimeDataRepository {
     arrayMergeOption: ArrayMergeOption = ARRAY_MERGE_OPTION.BY_ID,
     projectIds: TProjectIds,
   ): Promise<WorkflowRuntimeData> {
-    const stringifiedConfig = JSON.stringify(newConfig);
-    const affectedRows = await this.prismaService
-      .$executeRaw`UPDATE "WorkflowRuntimeData" SET "config" = jsonb_deep_merge_with_options("config", ${stringifiedConfig}::jsonb, ${arrayMergeOption}) WHERE "id" = ${id} AND "projectId" in (${projectIds?.join(
-      ',',
-    )})`;
+    // The row stays locked from read to write, so concurrent updates cannot overwrite each other.
+    // FOR NO KEY UPDATE is the lock the single UPDATE this replaces took. The options let it wait
+    // for the row as long as the other transactions that lock it may hold it.
+    const isUpdated = await this.prismaService.$transaction(async transaction => {
+      if (!projectIds?.length) {
+        return false;
+      }
 
-    // Retrieve and return the updated record
-    if (affectedRows === 0) {
+      const rows = await transaction.$queryRaw<Array<{ config: unknown }>>`
+        SELECT "config" FROM "WorkflowRuntimeData"
+        WHERE "id" = ${id} AND "projectId" = ANY(${projectIds})
+        FOR NO KEY UPDATE`;
+
+      if (rows.length === 0) {
+        return false;
+      }
+
+      // A workflow without a config (SQL NULL, or a JSON null) gets the new one, merged into an
+      // empty config. The database function returned NULL there and the update was lost.
+      const config = jsonbDeepMerge(rows[0]!.config ?? {}, newConfig, arrayMergeOption);
+
+      await transaction.$executeRaw`
+        UPDATE "WorkflowRuntimeData"
+        SET "config" = ${JSON.stringify(config)}::jsonb, "updatedAt" = now()
+        WHERE "id" = ${id}`;
+
+      return true;
+    }, defaultPrismaTransactionOptions);
+
+    if (!isUpdated) {
       throw new Error(`No workflowRuntimeData found with the id "${id}"`);
     }
 

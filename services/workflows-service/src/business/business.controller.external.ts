@@ -18,6 +18,7 @@ import { UseKeyAuthOrSessionGuard } from '@/common/decorators/use-key-auth-or-se
 import { FEATURE_LIST, TCustomerWithFeatures } from '@/customer/types';
 import { PrismaService } from '@/prisma/prisma.service';
 import { isRecordNotFoundError } from '@/prisma/prisma.util';
+import { jsonbDeepMerge } from '@/common/utils/jsonb-deep-merge/jsonb-deep-merge';
 import type { TProjectId, TProjectIds } from '@/types';
 import { WorkflowDefinitionFindManyArgs } from '@/workflow/dtos/workflow-definition-find-many-args';
 import { makeFullWorkflow } from '@/workflow/utils/make-full-workflow';
@@ -198,17 +199,24 @@ export class BusinessControllerExternal {
         ]);
 
         if (metadata) {
-          const stringifiedMetadata = JSON.stringify(metadata);
+          // Locked from read to write, so concurrent updates cannot overwrite each other (the lock the
+          // single UPDATE this replaces took). A missing or JSON-null value merges into {}.
+          const rows = await transaction.$queryRaw<Array<{ metadata: unknown }>>`
+            SELECT "metadata" FROM "Business"
+            WHERE "id" = ${businessId} AND "projectId" = ${currentProjectId}
+            FOR NO KEY UPDATE`;
 
-          await transaction.$executeRaw`
-            UPDATE "Business"
-            SET "metadata" = jsonb_deep_merge_with_options(
-              COALESCE("metadata", '{}'::jsonb),
-              ${stringifiedMetadata}::jsonb,
-              ${ARRAY_MERGE_OPTION.BY_INDEX}
-            )
-            WHERE "id" = ${businessId} AND "projectId" = ${currentProjectId};
-          `;
+          if (rows.length > 0) {
+            const mergedMetadata = jsonbDeepMerge(
+              rows[0]!.metadata ?? {},
+              metadata,
+              ARRAY_MERGE_OPTION.BY_INDEX,
+            );
+
+            await transaction.$executeRaw`
+              UPDATE "Business" SET "metadata" = ${JSON.stringify(mergedMetadata)}::jsonb
+              WHERE "id" = ${businessId} AND "projectId" = ${currentProjectId}`;
+          }
         }
 
         return this.businessService.updateById(

@@ -13,7 +13,7 @@ module.exports = async () => {
     return;
   }
 
-  const container = await new PostgreSqlContainer('sibedge/postgres-plv8:15.3-3.1.7')
+  const container = await new PostgreSqlContainer('postgres:17')
     .withDatabase(DATABASE_NAME)
     .withExposedPorts({ host: 5444, container: 5432 })
     .withHealthCheck({

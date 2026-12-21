@@ -26,7 +26,7 @@ trap cleanup EXIT
 docker network create "$NETWORK" >/dev/null
 docker run -d --name "$DATABASE" --network "$NETWORK" --tmpfs /var/lib/postgresql/data \
   -e POSTGRES_USER=test -e POSTGRES_PASSWORD=test -e POSTGRES_DB=test \
-  sibedge/postgres-plv8:15.3-3.1.7 >/dev/null
+  postgres:17 >/dev/null
 
 for _ in $(seq 1 30); do
   docker exec "$DATABASE" pg_isready -U test -d test >/dev/null 2>&1 && break

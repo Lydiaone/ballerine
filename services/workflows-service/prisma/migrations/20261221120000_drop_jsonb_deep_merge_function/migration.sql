@@ -1,0 +1,13 @@
+-- The merge now runs in the backend (src/common/utils/jsonb-deep-merge). Older databases still
+-- hold the plv8 function; nothing calls it any more.
+--
+-- For developers: this release rewrote three migrations of 2023 so that databases without plv8 can
+-- be set up. `prisma migrate deploy` (servers, tests) does not mind. `prisma migrate dev` on a
+-- database that ran the old versions reports them as modified and offers to reset the database.
+-- To keep its data, store the new checksums once (the sha256 of each file as it is now):
+--   UPDATE "_prisma_migrations" SET checksum = '5f6f2bada636d7ef26a2b7e055cf0c332d3116569a466847ff223b93ea256bce'
+--     WHERE migration_name = '20230723212353_add_plv8';
+--   UPDATE "_prisma_migrations" SET checksum = 'aa0c91be5a66343d83fedd7e886a5746eb31bbcc1790e86eb9be8f34e56b38e8'
+--     WHERE migration_name IN ('20230723221706_add_jsonb_deep_merge_with_options',
+--                              '20231122094527_fix_jsonb_deep_merge_with_options_primitives_bug');
+DROP FUNCTION IF EXISTS jsonb_deep_merge_with_options(jsonb, jsonb, text);

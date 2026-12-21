@@ -16,7 +16,7 @@ import { PrismaService } from '@/prisma/prisma.service';
 import { EntityRepository } from '@/common/entity/entity.repository';
 import { ProjectScopeService } from '@/project/project-scope.service';
 import { EndUserService } from '@/end-user/end-user.service';
-import { Customer, Project } from '@prisma/client';
+import { Customer, Prisma, Project } from '@prisma/client';
 import { createCustomer } from '@/test/helpers/create-customer';
 import { createProject } from '@/test/helpers/create-project';
 import { UserService } from '@/user/user.service';
@@ -202,6 +202,98 @@ describe('#Workflow Runtime Repository Integration Tests', () => {
         // Assert
         expect(updatedWorkflow.context).toMatchObject(createPayload.data.context);
       });
+    });
+  });
+
+  // The config merge used to run in the database (a plv8 function); it now runs in the backend.
+  describe('updateRuntimeConfigById', () => {
+    const createWorkflow = async (config: Prisma.InputJsonObject | undefined) =>
+      workflowRuntimeRepository.create(customer, {
+        data: {
+          workflowDefinitionId: 'test-definition',
+          workflowDefinitionVersion: 1,
+          context: {},
+          ...(config ? { config } : {}),
+          projectId: project.id,
+        },
+      });
+    const readConfig = async (id: string) =>
+      (await prismaService.workflowRuntimeData.findUniqueOrThrow({ where: { id } })).config;
+
+    it('changes one value and keeps the rest', async () => {
+      const workflow = await createWorkflow({ language: 'en', theme: { color: 'blue' } });
+
+      await workflowRuntimeRepository.updateRuntimeConfigById(
+        workflow.id,
+        { language: 'de' },
+        'by_index',
+        [project.id],
+      );
+
+      expect(await readConfig(workflow.id)).toEqual({ language: 'de', theme: { color: 'blue' } });
+    });
+
+    it('gives a workflow without a config the new one', async () => {
+      const workflow = await createWorkflow(undefined);
+
+      await workflowRuntimeRepository.updateRuntimeConfigById(
+        workflow.id,
+        { language: 'de' },
+        'by_index',
+        [project.id],
+      );
+
+      expect(await readConfig(workflow.id)).toEqual({ language: 'de' });
+    });
+
+    it('accepts a caller with several projects', async () => {
+      const otherProject = await createProject(prismaService, customer, '6');
+      const workflow = await createWorkflow({ language: 'en' });
+
+      await workflowRuntimeRepository.updateRuntimeConfigById(
+        workflow.id,
+        { language: 'fr' },
+        'by_index',
+        [otherProject.id, project.id],
+      );
+
+      expect(await readConfig(workflow.id)).toEqual({ language: 'fr' });
+    });
+
+    it("refuses a workflow outside the caller's projects", async () => {
+      const otherProject = await createProject(prismaService, customer, '7');
+      const workflow = await createWorkflow({ language: 'en' });
+
+      await expect(
+        workflowRuntimeRepository.updateRuntimeConfigById(
+          workflow.id,
+          { language: 'fr' },
+          'by_index',
+          [otherProject.id],
+        ),
+      ).rejects.toThrow('No workflowRuntimeData found');
+      await expect(
+        workflowRuntimeRepository.updateRuntimeConfigById(workflow.id, { language: 'fr' }, 'by_index', null),
+      ).rejects.toThrow('No workflowRuntimeData found');
+
+      expect(await readConfig(workflow.id)).toEqual({ language: 'en' });
+    });
+
+    it('keeps both of two updates made at the same time', async () => {
+      const workflow = await createWorkflow({});
+
+      await Promise.all(
+        ['first', 'second', 'third'].map(key =>
+          workflowRuntimeRepository.updateRuntimeConfigById(
+            workflow.id,
+            { [key]: true },
+            'by_index',
+            [project.id],
+          ),
+        ),
+      );
+
+      expect(await readConfig(workflow.id)).toEqual({ first: true, second: true, third: true });
     });
   });
 });

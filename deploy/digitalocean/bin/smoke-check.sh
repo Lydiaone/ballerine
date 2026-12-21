@@ -82,7 +82,7 @@ fi
 
 page_headers="$(headers "https://$kyc/")"
 has_header "page: HSTS" '^strict-transport-security: max-age=' "$page_headers"
-has_header "page: content security policy in the HTML or header" '^content-security-policy: frame-ancestors' "$page_headers"
+has_header "page: sends a frame-ancestors policy" '^content-security-policy: frame-ancestors' "$page_headers"
 has_header "page: camera allowed for the page itself only" '^permissions-policy: .*camera=\(self\)' "$page_headers"
 if grep -qi '^server:' <<<"$page_headers"; then
   echo "FAIL  page: sends a Server header"

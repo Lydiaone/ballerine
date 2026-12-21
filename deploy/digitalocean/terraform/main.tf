@@ -32,11 +32,11 @@ resource "digitalocean_tag" "app" {
 # State lives in managed PostgreSQL (its own daily backups + our dumps in Spaces)
 # and in the photos bucket. The server can be rebuilt from cloud-init.
 resource "digitalocean_droplet" "app" {
-  name       = "${local.prefix}-app"
-  image      = "ubuntu-24-04-x64"
-  region     = var.region
-  size       = var.droplet_size
-  vpc_uuid   = digitalocean_vpc.main.id
+  name     = "${local.prefix}-app"
+  image    = "ubuntu-24-04-x64"
+  region   = var.region
+  size     = var.droplet_size
+  vpc_uuid = digitalocean_vpc.main.id
   # IPv4 only: the containers see IPv6 clients as one Docker address, which would merge them in
   # the sign-in limits and audit log, and in any allow list. DNS has A records only.
   ipv6       = false

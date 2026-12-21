@@ -1,5 +1,5 @@
 #cloud-config
-# No secrets here. The operator writes /opt/kyc/secrets/*.env by hand.
+# No secrets here. The operator makes /opt/kyc/secrets/*.env with make-secrets.sh and fills them in.
 package_update: true
 package_upgrade: true
 packages:
@@ -120,7 +120,7 @@ runcmd:
   # Directories
   - install -d -m 0755 -o deploy -g deploy /opt/kyc /opt/kyc/bin /opt/kyc/releases
   - install -d -m 0750 -o root -g deploy /opt/kyc/secrets
-  # deploy.sh, backup-db.sh and release.conf are written after this (defer: true), as deploy.
+  # deploy.sh, backup-db.sh, make-secrets.sh and release.conf are written after this (defer: true), as deploy.
   # Deploy user's authorized_keys: one restricted line, or empty.
   - install -d -m 0700 -o deploy -g deploy /home/deploy/.ssh
   - install -m 0600 -o deploy -g deploy /root/deploy-authorized_keys /home/deploy/.ssh/authorized_keys

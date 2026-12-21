@@ -13,7 +13,7 @@ address="$(cat "$file")"
 rule="{\"inbound_rules\":[{\"protocol\":\"tcp\",\"ports\":\"22\",\"sources\":{\"addresses\":[\"$address/32\"]}}]}"
 # DigitalOcean answers 204 when the rule is removed, and 404 or 422 when it is already gone.
 code="$(curl -sS -m 30 -o /dev/null -w '%{http_code}' -X DELETE -H "Authorization: Bearer $DO_TOKEN" \
-  -H 'Content-Type: application/json' -d "$rule" "https://api.digitalocean.com/v2/firewalls/$FIREWALL_ID/rules")"
+  -H 'Content-Type: application/json' -d "$rule" "https://api.digitalocean.com/v2/firewalls/$FIREWALL_ID/rules")" || code=000
 case "$code" in
   204 | 404 | 422) rm -f "$file" ;;
   *)

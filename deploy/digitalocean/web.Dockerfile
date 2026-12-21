@@ -6,7 +6,9 @@
 #
 # bin/deploy.sh copies /kyc-release out of the image, so the compose file and scripts on the
 # server always match the images they run.
-ARG CADDY_IMAGE=caddy:2-alpine
+# Caddy 2.11.9, by its multi-platform digest. To update: docker pull caddy:2-alpine, then
+# docker image inspect -f '{{index .RepoDigests 0}}' caddy:2-alpine.
+ARG CADDY_IMAGE=caddy:2-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
 
 FROM ${CADDY_IMAGE}
 

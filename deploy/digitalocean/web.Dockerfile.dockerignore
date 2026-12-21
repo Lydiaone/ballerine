@@ -1,0 +1,7 @@
+# Used by BuildKit for web.Dockerfile only (the build context is the repository root).
+# Send nothing but the files the image copies.
+*
+!deploy/digitalocean/Caddyfile
+!deploy/digitalocean/docker-compose.yml
+!deploy/digitalocean/bin
+!sdks/web-ui-sdk/dist-hosted

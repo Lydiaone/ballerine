@@ -22,7 +22,7 @@
 # Database migrations run when the backend starts and are not undone by a rollback: a release
 # must keep working with the database of the release after it (add columns, don't drop them in
 # the same release).
-set -euo pipefail
+set -Eeuo pipefail
 
 KYC_DIR="${KYC_DIR:-/opt/kyc}"
 SECRETS_DIR="${SECRETS_DIR:-$KYC_DIR/secrets}"
@@ -36,6 +36,8 @@ fail() {
   log "ERROR: $*" >&2
   exit 1
 }
+# Anything else that stops the script says where, instead of exiting without a word.
+trap 'log "ERROR: deploy.sh stopped at line $LINENO." >&2' ERR
 
 # release.conf is read as data, not run as a script.
 read_conf() {
@@ -81,7 +83,13 @@ compose() {
     -f "$release_dir/docker-compose.yml" --env-file "$release_dir/run.env" "$@"
 }
 
-current_release() { readlink "$KYC_DIR/current" 2>/dev/null | xargs -r basename; }
+# The release a link (current or previous) points to; empty when there is none yet, as on a new
+# server.
+link_target() {
+  [ -L "$KYC_DIR/$1" ] || return 0
+  basename "$(readlink "$KYC_DIR/$1")"
+}
+current_release() { link_target current; }
 
 # The setting's value in an env file, without running the file.
 env_value() { sed -n "s/^$2=//p" "$1" | tail -n1 | sed 's/^"\(.*\)"$/\1/'; }
@@ -98,7 +106,7 @@ check_settings() {
   local backend="$SECRETS_DIR/backend.env" verification="$SECRETS_DIR/verification.env"
   [ -r "$backend" ] || fail "$backend is missing. Make it with make-secrets.sh (see README.md)."
   [ -r "$verification" ] || fail "$verification is missing."
-  if [ -n "$(find "$SECRETS_DIR" -maxdepth 1 -type f -perm /o=rwx)" ]; then
+  if [ -n "$(find "$SECRETS_DIR" -maxdepth 1 -type f -perm /o=rwx 2>/dev/null || true)" ]; then
     fail "Files in $SECRETS_DIR are readable by everyone: chmod 640 them."
   fi
 
@@ -109,7 +117,9 @@ check_settings() {
     [ -n "$(env_value "$backend" "$name")" ] || fail "backend.env: $name is empty."
   done
   if grep -l CHANGE_ME "$backend" "$verification" >/dev/null; then
-    fail "Fill in the CHANGE_ME values in $SECRETS_DIR first: $(grep -ho '^[A-Z_]*=CHANGE_ME' "$backend" "$verification" | cut -d= -f1 | tr '\n' ' ')"
+    local missing
+    missing="$(grep -hoE '^[A-Z0-9_]+=.*CHANGE_ME' "$backend" "$verification" | cut -d= -f1 | tr '\n' ' ' || true)"
+    fail "Fill in the CHANGE_ME values in $SECRETS_DIR first: ${missing:-see the files}"
   fi
   for name in ENVIRONMENT_NAME ALLOW_LOGIN_WITHOUT_TWO_FACTOR ALLOW_UNENCRYPTED_FILES \
     KYC_WEBHOOK_ALLOW_LOCAL NODE_ENV; do
@@ -208,12 +218,14 @@ deploy() {
     ln -sfn "$RELEASES_DIR/$commit" "$KYC_DIR/current"
     # The scripts of the running release replace the ones in bin/ (this one, next time). Renamed
     # into place: bash is still reading this file.
+    # From here on the release is live: a failure is a warning, not a failed deploy.
     local script
     for script in "$RELEASES_DIR/$commit"/bin/*.sh; do
-      install -m 0755 "$script" "$KYC_DIR/bin/.$(basename "$script").new"
-      mv -f "$KYC_DIR/bin/.$(basename "$script").new" "$KYC_DIR/bin/$(basename "$script")"
+      { install -m 0755 "$script" "$KYC_DIR/bin/.$(basename "$script").new" &&
+        mv -f "$KYC_DIR/bin/.$(basename "$script").new" "$KYC_DIR/bin/$(basename "$script")"; } ||
+        log "WARNING: could not update $KYC_DIR/bin/$(basename "$script")."
     done
-    prune_releases
+    prune_releases || log "WARNING: could not remove old releases."
     log "Release $commit is running."
     return 0
   fi
@@ -234,11 +246,15 @@ deploy() {
 
 rollback() {
   local target
-  target="$(readlink "$KYC_DIR/previous" 2>/dev/null | xargs -r basename)"
+  target="$(link_target previous)"
   [ -n "$target" ] || fail "There is no previous release to go back to."
   check_settings
   start_release "$RELEASES_DIR/$target" || fail "Release $target did not pass its checks."
-  ln -sfn "$(readlink "$KYC_DIR/current")" "$KYC_DIR/previous"
+  local current
+  current="$(current_release)"
+  if [ -n "$current" ]; then
+    ln -sfn "$RELEASES_DIR/$current" "$KYC_DIR/previous"
+  fi
   ln -sfn "$RELEASES_DIR/$target" "$KYC_DIR/current"
   log "Back on release $target."
 }
@@ -246,7 +262,7 @@ rollback() {
 prune_releases() {
   local keep=() dir
   keep+=("$(current_release)")
-  keep+=("$(readlink "$KYC_DIR/previous" 2>/dev/null | xargs -r basename)")
+  keep+=("$(link_target previous)")
   # Newest first; keep the newest few and the two in use.
   ls -1t "$RELEASES_DIR" | tail -n +"$((KEEP_RELEASES + 1))" | while read -r dir; do
     [[ "$dir" =~ ^[0-9a-f]{40}$ ]] || continue
@@ -257,8 +273,8 @@ prune_releases() {
 }
 
 status() {
-  echo "Current release:  $(current_release || true)"
-  echo "Previous release: $(readlink "$KYC_DIR/previous" 2>/dev/null | xargs -r basename)"
+  echo "Current release:  $(current_release)"
+  echo "Previous release: $(link_target previous)"
   local current
   current="$(current_release)"
   if [ -n "$current" ]; then
@@ -269,7 +285,7 @@ status() {
 main() {
   read_conf "$KYC_DIR/release.conf"
   [ "$(id -un)" != root ] || fail "Run this as the deploy user, not root."
-  mkdir -p "$RELEASES_DIR"
+  mkdir -p "$RELEASES_DIR" "$KYC_DIR/bin"
   exec 9>"$KYC_DIR/.deploy.lock"
   flock -n 9 || fail "Another deploy is running."
 

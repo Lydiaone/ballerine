@@ -1,7 +1,10 @@
 # Terraform for the KYC system on DigitalOcean
 
-This code was written without running `terraform validate` or `plan`.
-Expect to fix small things on the first run. See "Not verified" at the bottom.
+`terraform validate` passes with Terraform 1.17.3 and the DigitalOcean provider 2.113.0
+(pinned in `.terraform.lock.hcl` for linux_amd64; commit that file when it changes. On a Mac,
+`terraform init` adds its own platform's hash to it, which is fine to commit).
+It has never been run with `plan` or `apply` against a real account, so expect small fixes on
+the first run. See "Not verified" at the bottom.
 
 Per-bucket Spaces keys need `digitalocean_spaces_key` with `grant` blocks.
 This module uses them (provider 2.67 or newer). If your provider rejects them,
@@ -17,7 +20,8 @@ DigitalOcean panel, each limited to one bucket, and delete the two
 - A temporary full-access Spaces key. Terraform uses it only to create buckets.
   It is not stored in state.
 - A private Spaces bucket for Terraform state (see `backend.tf.example`).
-- `../bin/deploy.sh` and `../bin/backup-db.sh` must exist. They are read at plan time.
+- `../bin/deploy.sh`, `../bin/backup-db.sh` and `../bin/make-secrets.sh` must exist. They are read
+  at plan time.
 
 ## Run it
 
@@ -79,16 +83,19 @@ Extra storage and traffic cost more.
 
 ## What to do next
 
-1. Get the sensitive outputs: `terraform output -raw backend_database_url`,
-   `app_spaces_access_key`, `app_spaces_secret_key`, `backup_spaces_access_key`,
-   `backup_spaces_secret_key`, `database_ca_certificate`.
+1. Get the outputs for the secrets files: `terraform output -raw` with `backend_database_url`,
+   `backup_database_url`, `app_spaces_access_key`, `app_spaces_secret_key`,
+   `backup_spaces_access_key`, `backup_spaces_secret_key`; and `terraform output` for
+   `spaces_endpoint`, `photos_bucket` and `backups_bucket`. `database_ca_certificate` is for
+   checking the database's certificate. The return-URL allow list and the privacy notice URL
+   are yours to choose; they do not come from Terraform.
 2. Give `kyc_app` rights on its database. A fresh PostgreSQL 15+ user cannot
    create tables in `public`. Connect once as the admin user
    (`terraform output -raw database_admin_private_uri`, from the droplet) and run
    `GRANT ALL ON SCHEMA public TO kyc_app;` while connected to the `kyc` database.
    If migrations still fail, also run `ALTER DATABASE kyc OWNER TO kyc_app;`.
-3. SSH to the droplet as `ops` and write `/opt/kyc/secrets/backend.env` and
-   `/opt/kyc/secrets/backup.env` by hand. Cloud-init never writes secrets.
+3. SSH to the droplet as `ops`, run `sudo /opt/kyc/bin/make-secrets.sh`, and fill in its
+   CHANGE_ME values from the outputs above (see `../README.md`). Cloud-init never writes secrets.
 4. Point DNS at `terraform output reserved_ip` (skip if `dns_zone` was set).
 5. Run the first deploy. See `../README.md`.
 
@@ -97,12 +104,14 @@ Cloud-init needs a few minutes after the droplet is created. Check with
 
 ## Not verified
 
-No network access when this was written. These names and versions come from
-memory of the provider docs:
+`terraform validate` checks argument names and types, not values or the account. Checked:
+the rendered cloud-init parses as YAML and carries the three scripts unchanged. Not checked:
 
-- Minimum provider versions (listed in `versions.tf`). 2.67 for `digitalocean_spaces_key` is the key one.
-- The database alert types in `monitoring.tf` (`v1/dbaas/alerts/...`).
-  If apply rejects them, set `enable_database_alerts = false` and create those alerts in the panel.
-- `digitalocean_uptime_alert` arguments for the `down` type (`comparison`, `threshold`).
+- The lowest provider version in `versions.tf` (2.67, for `digitalocean_spaces_key`); only
+  2.113.0 was tried.
+- The database alert types in `monitoring.tf` (`v1/dbaas/alerts/...`) and the uptime alert
+  values for the `down` type (`comparison`, `threshold`): the API checks them only on apply.
+  If apply rejects the database ones, set `enable_database_alerts = false` and create those
+  alerts in the panel.
 - The database user password is available right after creation. The Prisma URL output depends on it.
 - Droplet cloud-init `write_files` with `defer: true` needs cloud-init 23.4 or newer. Ubuntu 24.04 has it.

@@ -5,8 +5,8 @@ terraform {
     digitalocean = {
       source = "digitalocean/digitalocean"
 
-      # Minimum versions per resource (from memory of the provider changelog;
-      # NOT verified against the registry, no network access when this was written):
+      # Minimum versions per resource (from memory of the provider changelog; only 2.113.0
+      # has been tried, see .terraform.lock.hcl):
       #   digitalocean_reserved_ip(+_assignment)  2.30+  (renamed from floating_ip)
       #   digitalocean_uptime_check / _alert      2.36+
       #   digitalocean_monitor_alert              2.x, DBaaS alert types are newer (2.4x+)

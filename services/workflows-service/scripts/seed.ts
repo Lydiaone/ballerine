@@ -41,8 +41,19 @@ import { NestFactory } from '@nestjs/core';
 import { AppModule } from '@/app.module';
 import { buildKycLinkWorkflowDefinition } from '@/collection-flow/verification/kyc-link-workflow-definition';
 import { KYC_LINK_WORKFLOW_ID } from '@/collection-flow/verification/verification.consts';
+import { isProtectedEnvironment } from '@/auth/two-factor/sign-in-policy';
 
 const BCRYPT_SALT: string | number = 10;
+
+// The demo data holds accounts with known passwords (admin@admin.com / admin): never where real
+// people's data is.
+if (isProtectedEnvironment(process.env)) {
+  console.error(
+    `The demo seed does not run with ENVIRONMENT_NAME=${process.env.ENVIRONMENT_NAME}: it creates ` +
+      'accounts with known passwords. Create reviewers with scripts/reviewer.ts.',
+  );
+  process.exit(1);
+}
 
 seed().catch(error => {
   console.error(error);

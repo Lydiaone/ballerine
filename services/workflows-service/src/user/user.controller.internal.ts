@@ -1,5 +1,10 @@
 import * as common from '@nestjs/common';
-import { UseGuards, NotFoundException, BadRequestException } from '@nestjs/common';
+import {
+  UseGuards,
+  NotFoundException,
+  BadRequestException,
+  UnauthorizedException,
+} from '@nestjs/common';
 import * as swagger from '@nestjs/swagger';
 import { UserService } from './user.service';
 import { UserModel } from './user.model';
@@ -40,8 +45,17 @@ export class UserControllerInternal {
           lastActiveAt: true,
         },
       },
-      projectId ? [projectId] : projectIds,
+      this.toListedProjects(projectId, projectIds),
     );
+  }
+
+  // A project the caller is in; naming another one is refused, as on the cases' routes.
+  private toListedProjects(projectId: string | undefined, projectIds: TProjectIds) {
+    if (!projectId) return projectIds;
+
+    if (!projectIds?.includes(projectId)) throw new UnauthorizedException('Unauthorized');
+
+    return [projectId];
   }
 
   @common.Get(':id')
@@ -76,11 +90,13 @@ export class UserControllerInternal {
     @common.Body() userCreateInfo: UserCreateDto,
     @CurrentProject() currentProjectId: TProjectId,
   ) {
-    const { projectIds, ...userInfo } = userCreateInfo;
+    // Only the form's fields: the body reaches the database, and the others (two-factor secret,
+    // lock, session version) are set through scripts/reviewer.ts.
+    const { projectIds, email, firstName, lastName, password, roles } = userCreateInfo;
 
     return this.userService.create(
       {
-        data: userInfo,
+        data: { email, firstName, lastName, password, roles },
         select: {
           id: true,
           firstName: true,
@@ -121,9 +137,24 @@ export class UserControllerInternal {
         throw new NotFoundException(`User with ID ${id} not found`);
       }
 
+      if (updateData && 'password' in updateData) {
+        throw new BadRequestException(
+          'A password is changed with scripts/reviewer.ts reset, which also sets up two-factor sign-in',
+        );
+      }
+
+      // Only the fields above: the body reaches the database, and the others (password,
+      // two-factor secret, lock, session version) are changed through scripts/reviewer.ts.
+      const { firstName, lastName, phone, avatarUrl, roles, status } = updateData ?? {};
+      const data = { firstName, lastName, phone, avatarUrl, roles, status };
+
       // Update user
       return await this.userService.updateById(id, {
-        data: updateData,
+        data: {
+          ...data,
+          // A change of status ends the reviewer's sessions, also when it is set back to active.
+          ...(status !== undefined ? { sessionVersion: { increment: 1 } } : {}),
+        },
         select: {
           id: true,
           firstName: true,
@@ -139,7 +170,7 @@ export class UserControllerInternal {
         },
       });
     } catch (error) {
-      if (error instanceof NotFoundException) {
+      if (error instanceof NotFoundException || error instanceof BadRequestException) {
         throw error;
       }
 
@@ -164,7 +195,7 @@ export class UserControllerInternal {
 
       // Soft delete by setting status to Deleted
       await this.userService.updateById(id, {
-        data: { status: UserStatus.Deleted },
+        data: { status: UserStatus.Deleted, sessionVersion: { increment: 1 } },
       });
 
       return { success: true };
@@ -194,7 +225,7 @@ export class UserControllerInternal {
 
       // Block user
       return await this.userService.updateById(id, {
-        data: { status: UserStatus.Blocked },
+        data: { status: UserStatus.Blocked, sessionVersion: { increment: 1 } },
         select: {
           id: true,
           firstName: true,
@@ -235,7 +266,8 @@ export class UserControllerInternal {
 
       // Unblock user
       return await this.userService.updateById(id, {
-        data: { status: UserStatus.Active },
+        // Sessions from before the block stay ended.
+        data: { status: UserStatus.Active, sessionVersion: { increment: 1 } },
         select: {
           id: true,
           firstName: true,

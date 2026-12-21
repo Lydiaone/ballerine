@@ -1,5 +1,5 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { IsArray, IsString } from 'class-validator';
+import { IsArray, IsString, MinLength } from 'class-validator';
 import type { InputJsonValue } from '../../types';
 
 export class UserCreateDto {
@@ -29,6 +29,7 @@ export class UserCreateDto {
     type: String,
   })
   @IsString()
+  @MinLength(12)
   password!: string;
 
   @ApiProperty({

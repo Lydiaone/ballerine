@@ -41,6 +41,9 @@ services:
       KYC_WEBHOOK_ALLOW_LOCAL: "true"
       # Photos stay on this machine, in the container, unencrypted (demo only).
       ALLOW_UNENCRYPTED_FILES: ${ALLOW_UNENCRYPTED_FILES:-true}
+      # admin@admin.com / admin signs in with a password alone (demo only). Set it to false to try
+      # two-factor sign-in with an account made by scripts/reviewer.ts.
+      ALLOW_LOGIN_WITHOUT_TWO_FACTOR: ${ALLOW_LOGIN_WITHOUT_TWO_FACTOR:-true}
 
   ballerine-case-managment:
     ports: !override

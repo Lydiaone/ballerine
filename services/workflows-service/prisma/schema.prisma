@@ -24,6 +24,17 @@ model User {
   roles     Json
   status    UserStatus @default(Active)
 
+  /// The authenticator app's secret, encrypted with the first of FILE_ENCRYPTION_KEYS.
+  twoFactorSecret    String?
+  /// The last time step whose code was taken: a code is accepted once.
+  twoFactorLastStep  Int?
+  /// Failed sign-ins in a row; reset by one that succeeds.
+  failedLoginCount   Int       @default(0)
+  lockedUntil        DateTime?
+  /// Raised on sign-out and on any change an administrator makes to sign-in: every session made
+  /// before it ends.
+  sessionVersion     Int       @default(0)
+
   userToProjects UserToProject[]
 
   createdAt           DateTime              @default(now())

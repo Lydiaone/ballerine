@@ -35,8 +35,15 @@ export class SessionAuthGuard implements CanActivate {
       ]) ?? []
     ).includes(AdminAuthGuard);
 
+    // A reviewer's session, and nothing else: Passport's isAuthenticated() is true for whatever
+    // set req.user, the admin key's middleware included.
+    const isSignedInReviewer =
+      req.isAuthenticated() &&
+      authenticatedEntity?.type === 'user' &&
+      !!req.session?.passport?.user;
+
     if (
-      req.isAuthenticated() ||
+      isSignedInReviewer ||
       !!authenticatedEntity?.customer ||
       (authenticatedEntity?.type === 'admin' && isAdminRoute)
     ) {

@@ -15,6 +15,18 @@ import { UserData } from '@/user/user-data.decorator';
 import { CustomerService } from '@/customer/customer.service';
 import { CurrentProject } from '@/common/decorators/current-project.decorator';
 import { UserService } from '@/user/user.service';
+import { AuthService } from '@/auth/auth.service';
+
+// The session keeps the version; the page has no use for it.
+const withoutSessionVersion = (user: Express.User | undefined) => {
+  if (!user) return user;
+
+  const { sessionVersion: _sessionVersion, ...rest } = user as Express.User & {
+    sessionVersion?: number;
+  };
+
+  return rest as Express.User;
+};
 
 @Public()
 @ApiTags('Auth')
@@ -25,6 +37,7 @@ export class AuthController {
     private readonly analyticsService: AnalyticsService,
     private readonly customerService: CustomerService,
     private readonly userService: UserService,
+    private readonly authService: AuthService,
   ) {}
 
   @common.UseGuards(LocalAuthGuard)
@@ -57,7 +70,7 @@ export class AuthController {
       customerId,
     });
 
-    return { user: req.user };
+    return { user: withoutSessionVersion(req.user) };
   }
 
   @common.UseGuards(MagicLinkGuard)
@@ -82,7 +95,7 @@ export class AuthController {
       customerId,
     });
 
-    return { user: req.user };
+    return { user: withoutSessionVersion(req.user) };
   }
 
   @Post('logout')
@@ -91,6 +104,16 @@ export class AuthController {
     @Req() req: Request,
     @Res({ passthrough: true }) res: Response,
   ): Promise<{ user: undefined }> {
+    const signedInUserId =
+      req.isAuthenticated?.() && (req.user as unknown as AuthenticatedEntity)?.type === 'user'
+        ? (req.user as unknown as AuthenticatedEntity).user?.id
+        : undefined;
+
+    // The cookie is only cleared in this browser; a copy of it elsewhere ends here.
+    if (signedInUserId) {
+      await this.authService.endSessions(signedInUserId);
+    }
+
     const asyncLogout = util.promisify(req.logout.bind(req));
     await asyncLogout();
     res.clearCookie('session');

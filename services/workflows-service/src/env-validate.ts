@@ -3,10 +3,12 @@ import z from 'zod';
 import { hashKey } from '@/customer/api-key/utils';
 import { serverEnvSchema } from '@/env';
 import { AwsS3FileConfig } from '@/providers/file/file-provider/aws-s3-file.config';
+import { assertSignInSafe } from '@/auth/two-factor/sign-in-policy';
 
 export const validate = (config: Record<string, unknown>) => {
   // Thrown here and not in the promise below, so that nothing is set up before it.
   AwsS3FileConfig.assertSafe(process.env);
+  assertSignInSafe(process.env);
 
   return validateConfig(config);
 };

@@ -5,6 +5,7 @@ import { IAuthStrategy } from '@/auth/types';
 import { UserInfo } from '@/user/user-info';
 import { env } from '@/env';
 import { AuthService } from '../auth.service';
+import { isTwoFactorRequired } from '../two-factor/sign-in-policy';
 
 @Injectable()
 export class MagicLinkStrategy
@@ -20,6 +21,12 @@ export class MagicLinkStrategy
   }
 
   async validate(payload: { sub?: string } = {}): Promise<UserInfo> {
+    // A magic link stands in for the password and the code: it is not taken where reviewers must
+    // sign in with two factors.
+    if (isTwoFactorRequired()) {
+      throw new UnauthorizedException('Unauthorized');
+    }
+
     // Fail-fast as we can't have users with empty/null id
     if (!payload.sub) {
       throw new UnauthorizedException('Empty user id');

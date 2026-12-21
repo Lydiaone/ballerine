@@ -141,6 +141,12 @@ type TEntityId = string;
 export type TEntityType = 'endUser' | 'business';
 
 type CollectionFlowEvent = 'approved' | 'rejected' | 'revision';
+// What is loaded of a case's reviewer: what the screens and the webhooks show of them. The whole
+// row holds the password hash and the two-factor secret, and a case is answered to API keys too.
+const ASSIGNEE_SELECT = {
+  select: { id: true, firstName: true, lastName: true, email: true, avatarUrl: true },
+} as const;
+
 const COLLECTION_FLOW_EVENTS_WHITELIST: readonly CollectionFlowEvent[] = [
   'approved',
   'rejected',
@@ -780,7 +786,7 @@ export class WorkflowService {
           take: size,
           include: {
             workflowDefinition: true,
-            assignee: true,
+            assignee: ASSIGNEE_SELECT,
           },
           orderBy: this._resolveOrderByParams(orderBy, orderDirection),
         },
@@ -1450,7 +1456,7 @@ export class WorkflowService {
             ...data,
             resolvedAt: isResolved ? new Date().toISOString() : null,
           },
-          include: { assignee: true },
+          include: { assignee: ASSIGNEE_SELECT },
         },
         transaction,
       )) as WorkflowRuntimeData & { assignee: User | null };
@@ -2955,7 +2961,7 @@ export class WorkflowService {
   }) {
     const runtimeData = (await this.workflowRuntimeDataRepository.findById(
       workflowRuntimeId,
-      { include: { assignee: true } },
+      { include: { assignee: ASSIGNEE_SELECT } },
       [projectId],
     )) as WorkflowRuntimeData & { assignee: User | null };
     const workflowDefinition = await this.workflowDefinitionRepository.findById(

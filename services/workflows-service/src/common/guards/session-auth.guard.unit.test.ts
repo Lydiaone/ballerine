@@ -31,15 +31,33 @@ const check = (
     getHandler: () => handler,
     getClass: () => controller,
     switchToHttp: () => ({
-      getRequest: () => ({ isAuthenticated: () => false, ...request }),
+      // As Passport's own: true whenever anything set req.user, the admin key's middleware too.
+      getRequest: () => ({
+        isAuthenticated(this: { user?: unknown }) {
+          return !!this.user;
+        },
+        ...request,
+      }),
     }),
   } as never);
 
 describe('SessionAuthGuard', () => {
   const admin = { user: { type: 'admin', projectIds: ['*'] } };
 
+  const signedIn = {
+    user: { type: 'user', user: { id: 'user-1' } },
+    session: { passport: { user: { user: { id: 'user-1' } } } },
+  };
+
   it('lets a logged-in user in', () => {
-    expect(check({ isAuthenticated: () => true, user: { user: { id: 'user-1' } } })).toBe(true);
+    expect(check(signedIn)).toBe(true);
+  });
+
+  it('refuses a user without a session behind it', () => {
+    expect(() => check({ user: signedIn.user })).toThrow(UnauthorizedException);
+    expect(() => check({ ...signedIn, user: { ...signedIn.user, type: 'admin' } })).toThrow(
+      UnauthorizedException,
+    );
   });
 
   it('lets a customer with an API key in', () => {
@@ -52,6 +70,8 @@ describe('SessionAuthGuard', () => {
 
   it('refuses the admin key on a route that is not marked for it', () => {
     expect(() => check(admin)).toThrow(UnauthorizedException);
+    // Also with a reviewer's cookie sent along: the key's identity replaced the reviewer's.
+    expect(() => check({ ...admin, session: signedIn.session })).toThrow(UnauthorizedException);
   });
 
   it('takes the admin key on a route marked for it', () => {

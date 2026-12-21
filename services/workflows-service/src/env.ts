@@ -44,6 +44,15 @@ export const serverEnvSchema = {
   HASHING_KEY_SECRET: z.string().optional(),
   HASHING_KEY_SECRET_BASE64: z.string().refine(Base64.isValid).optional(),
   SESSION_EXPIRATION_IN_MINUTES: z.coerce.number().nonnegative().gt(0).default(60),
+  SESSION_MAX_AGE_IN_HOURS: z.coerce
+    .number()
+    .gt(0)
+    .default(12)
+    .describe('How long a sign-in lasts at most, however active the reviewer is'),
+  ALLOW_LOGIN_WITHOUT_TWO_FACTOR: z
+    .string()
+    .optional()
+    .describe('"true" lets reviewers sign in without a two-factor code, on a developer machine'),
   BACKOFFICE_CORS_ORIGIN: z.string().transform(urlArrayTransformer),
   WORKFLOW_DASHBOARD_CORS_ORIGIN: z.string().transform(urlArrayTransformer),
   KYB_EXAMPLE_CORS_ORIGIN: z.string().transform(urlArrayTransformer),

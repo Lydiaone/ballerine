@@ -31,23 +31,15 @@ applyFormats();
 // https://docs.sentry.io/platforms/node/typescript/#changing-events-frames
 global.__rootdir__ = __dirname || process.cwd();
 
-const devOrigins = [
-  /\.ballerine\.dev$/,
-  /\.ballerine\.io$/,
-  /^http:\/\/localhost:\d+$/,
-  'api-dev.eu.ballerine.io',
-  'api-dev.ballerine.io',
-];
+// Ballerine's own domains used to be allowed too (with credentials); they belong to a third party.
+const devOrigins = [/^http:\/\/localhost:\d+$/];
 
 const corsOrigins = [
   ...env.BACKOFFICE_CORS_ORIGIN,
   ...env.WORKFLOW_DASHBOARD_CORS_ORIGIN,
   ...env.KYB_EXAMPLE_CORS_ORIGIN,
   ...(env.KYC_EXAMPLE_CORS_ORIGIN ?? []),
-  'api-sb.eu.ballerine.app',
-  'api-sb.ballerine.app',
-  /\.ballerine\.app$/,
-  ...(env.ENVIRONMENT_NAME !== 'production' ? devOrigins : []),
+  ...(env.ENVIRONMENT_NAME !== 'production' && env.ENVIRONMENT_NAME !== 'staging' ? devOrigins : []),
 ];
 
 const main = async () => {
@@ -81,13 +73,7 @@ const main = async () => {
       contentSecurityPolicy: {
         directives: {
           defaultSrc: ["'self'"],
-          connectSrc: [
-            "'self'",
-            'https://api-dev.ballerine.io',
-            'https://api-sb.ballerine.app',
-            'https://api-sb.eu.ballerine.app',
-            'https://api-dev.eu.ballerine.io',
-          ],
+          connectSrc: ["'self'"],
         },
       },
     }),

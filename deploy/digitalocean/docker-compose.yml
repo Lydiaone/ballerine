@@ -1,0 +1,182 @@
+# The KYC system on one server: run by bin/deploy.sh, which supplies the image digests
+# (images.env) and the server's settings (/opt/kyc/release.conf). Secrets are read from
+# /opt/kyc/secrets; see README.md.
+#
+#   web           Caddy: HTTPS for the three addresses, the verification page's files, and the only
+#                 container with published ports.
+#   backend       The workflows service (API, Back Office API, verification flow).
+#   verification  Document reading and face match. No internet access and no published port.
+#   backoffice    The Back Office's files, served to reviewers through web.
+name: kyc
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 20m
+    max-file: '5'
+
+x-hardening: &hardening
+  restart: unless-stopped
+  logging: *logging
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+
+services:
+  web:
+    <<: *hardening
+    image: ${WEB_IMAGE:?set by deploy.sh}
+    ports:
+      - '80:80'
+      - '443:443'
+    # Binding ports 80 and 443 is the only privilege it needs.
+    cap_add:
+      - NET_BIND_SERVICE
+    environment:
+      KYC_DOMAIN: ${KYC_DOMAIN:?}
+      BACKOFFICE_DOMAIN: ${BACKOFFICE_DOMAIN:?}
+      API_DOMAIN: ${API_DOMAIN:?}
+      ACME_EMAIL: ${ACME_EMAIL:?}
+      # Who may open the Back Office and call the server-to-server API. Both default to anyone;
+      # narrow them to office and server addresses when those are fixed.
+      BACKOFFICE_ALLOWED_IPS: ${BACKOFFICE_ALLOWED_IPS:-0.0.0.0/0 ::/0}
+      API_ALLOWED_IPS: ${API_ALLOWED_IPS:-0.0.0.0/0 ::/0}
+      # Pages allowed to show the verification page in a frame ('none': only the apps' web views
+      # and the browser itself, which open it as a page).
+      KYC_FRAME_ANCESTORS: ${KYC_FRAME_ANCESTORS:-'none'}
+    volumes:
+      # Certificates and the ACME account: keep them, or Let's Encrypt's rate limits can bite.
+      - caddy-data:/data
+      - caddy-config:/config
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m
+    mem_limit: 256m
+    pids_limit: 128
+    networks:
+      - edge
+    depends_on:
+      - backend
+      - backoffice
+
+  backend:
+    <<: *hardening
+    image: ${BACKEND_IMAGE:?set by deploy.sh}
+    # Migrations run before the server starts. No demo data, ever. Not through npm, which needs a
+    # writable home directory.
+    command: ['dumb-init', 'sh', '-c', 'node_modules/.bin/prisma migrate deploy && exec node dist/src/main']
+    user: node
+    read_only: true
+    tmpfs:
+      - /tmp:size=256m
+    env_file:
+      - ${SECRETS_DIR:-/opt/kyc/secrets}/backend.env
+    environment:
+      NODE_ENV: production
+      HOME: /tmp
+      # No update checks from Prisma's tools.
+      CHECKPOINT_DISABLE: '1'
+      # production, or staging: both refuse sign-in without two-factor, the demo seed and
+      # unencrypted photos.
+      ENVIRONMENT_NAME: ${ENVIRONMENT:?}
+      PORT: '3000'
+      # Exactly one proxy (web) sits in front: the client's address is the last one it adds.
+      SESSION_SECURE_PROXY: 'true'
+      SESSION_SECURE_COOKIE: 'true'
+      SESSION_HTTP_ONLY: 'true'
+      # The Back Office and its API share one origin; Caddy also refuses changes sent from other
+      # pages (see Caddyfile).
+      SESSION_SAME_SITE: strict
+      APP_API_URL: https://${API_DOMAIN}
+      BACKOFFICE_CORS_ORIGIN: https://${BACKOFFICE_DOMAIN}
+      KYC_EXAMPLE_CORS_ORIGIN: https://${KYC_DOMAIN}
+      # Unused apps of upstream Ballerine; their origins point at the Back Office so CORS stays shut.
+      WORKFLOW_DASHBOARD_CORS_ORIGIN: https://${BACKOFFICE_DOMAIN}
+      KYB_EXAMPLE_CORS_ORIGIN: https://${BACKOFFICE_DOMAIN}
+      WEB_UI_SDK_URL: https://${KYC_DOMAIN}
+      COLLECTION_FLOW_URL: https://${KYC_DOMAIN}
+      VERIFICATION_SERVICE_URL: http://verification:8000
+      ALLOW_UNENCRYPTED_FILES: 'false'
+      KYC_WEBHOOK_ALLOW_LOCAL: 'false'
+      # Ballerine's hosted Unified API no longer exists: web answers its calls with 404, which
+      # the backend treats as "no data".
+      SYNC_UNIFIED_API: 'false'
+      UNIFIED_API_URL: http://web:8404
+      # Upstream's customer-secret store; the verification flow keeps its secrets in the database.
+      SECRETS_MANAGER_PROVIDER: in-memory
+      QUEUE_SYSTEM_ENABLED: 'false'
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3000/api/v1/_health/ready').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      # Migrations run first; a large one can take a while.
+      start_period: 300s
+    mem_limit: ${BACKEND_MEM_LIMIT:-1536m}
+    pids_limit: 512
+    networks:
+      - edge
+      - checks
+
+  verification:
+    <<: *hardening
+    image: ${VERIFICATION_IMAGE:?set by deploy.sh}
+    env_file:
+      - ${SECRETS_DIR:-/opt/kyc/secrets}/verification.env
+    read_only: true
+    # Uploads over 1 MB pass through /tmp while a request is handled; keep it in memory and small.
+    tmpfs:
+      - /tmp:size=512m
+    mem_limit: ${VERIFICATION_MEM_LIMIT:-3g}
+    pids_limit: 256
+    networks:
+      - checks
+
+  backoffice:
+    <<: *hardening
+    # Ballerine's last published Back Office, pinned. Reviewers type the two-factor code right
+    # after their password; a build from source would add a field for it (see README.md).
+    image: ${BACKOFFICE_IMAGE:-ghcr.io/ballerine-io/backoffice@sha256:5e62ca76156c4bae9f6f8ef4a7c062b09357721a714cda54cfd832584ef5734b}
+    # nginx starts as root, writes config.js and drops to its own user.
+    cap_add:
+      - CHOWN
+      - SETUID
+      - SETGID
+    environment:
+      VITE_DOMAIN: https://${BACKOFFICE_DOMAIN}
+      # Never an API key here: this file is public.
+      VITE_API_KEY: ''
+      VITE_AUTH_ENABLED: 'true'
+      VITE_MOCK_SERVER: 'false'
+      # Photos are fetched through the backend, which decrypts them.
+      VITE_FETCH_SIGNED_URL: 'false'
+      VITE_POLLING_INTERVAL: '10'
+      VITE_ASSIGNMENT_POLLING_INTERVAL: '5'
+    mem_limit: 128m
+    pids_limit: 64
+    networks:
+      - edge
+
+networks:
+  # web, backend and the Back Office's files. The backend reaches the database, Spaces and
+  # webhook receivers through it.
+  edge:
+    ipam:
+      config:
+        # Fixed: Docker's automatic pick can collide with DigitalOcean's VPC range.
+        - subnet: 172.31.240.0/24
+  # The backend and the verification service only. No way out to the internet.
+  checks:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.31.241.0/24
+
+volumes:
+  caddy-data: {}
+  caddy-config: {}

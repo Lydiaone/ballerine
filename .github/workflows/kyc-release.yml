@@ -1,0 +1,194 @@
+# Tests, builds and deploys the KYC system to DigitalOcean (deploy/digitalocean/README.md).
+#
+#   Every push to dev:  tests -> images (tagged with the commit) -> staging -> smoke check
+#                       -> production, after someone approves it in GitHub.
+#   Run it by hand (Actions > KYC release > Run workflow) to deploy a branch's commit to staging.
+#
+# Settings, per GitHub environment ("staging" and "production"):
+#   secrets  DEPLOY_SSH_KEY        private key whose public half is the deploy user's only key
+#            DEPLOY_KNOWN_HOSTS    the server's host key line (ssh-keyscan <ip>, checked by hand)
+#            DO_FIREWALL_TOKEN     DigitalOcean token limited to reading and updating firewalls
+#   vars     DEPLOY_HOST           the server's reserved IP
+#            DO_FIREWALL_ID        the server's cloud firewall (terraform output)
+#            KYC_DOMAIN, BACKOFFICE_DOMAIN, API_DOMAIN
+#            EXPECT_API_CLOSED, EXPECT_BACKOFFICE_CLOSED (optional, see bin/smoke-check.sh)
+# Give the production environment required reviewers, and limit both environments' deployment
+# branches to dev, so nothing reaches them unapproved or from another branch.
+name: KYC release
+
+on:
+  push:
+    branches: [dev]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kyc-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  backend-tests:
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # workflow.service.unit.test.ts imports a file that upstream never published; it cannot run.
+      - run: >-
+          deploy/local-demo/backend-test.sh --shard=${{ matrix.shard }}/3
+          --testPathIgnorePatterns 'src/workflow/workflow.service.unit.test.ts'
+
+  verification-tests:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: docker build --target dev -t kyc-verification:dev services/verification-service
+      - run: docker run --rm kyc-verification:dev python -m pytest -q -p no:cacheprovider tests
+
+  page:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      # The committed pnpm-lock.yaml is out of date, so a frozen install fails (see run.sh).
+      - run: npx -y pnpm@9 install --no-frozen-lockfile --filter "@ballerine/web-ui-sdk..."
+      - run: npx -y pnpm@9 --filter @ballerine/common build
+      - run: npx -y pnpm@9 --filter @ballerine/web-ui-sdk test
+      - run: npx -y pnpm@9 --filter @ballerine/web-ui-sdk build:hosted
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-hosted
+          path: sdks/web-ui-sdk/dist-hosted
+          retention-days: 7
+
+  images:
+    needs: [backend-tests, verification-tests, page]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      commit: ${{ github.sha }}
+      # Deploys pin these: a tag can be pushed again, a digest can't change.
+      web: ${{ steps.push.outputs.web }}
+      backend: ${{ steps.push.outputs.backend }}
+      verification: ${{ steps.push.outputs.verification }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist-hosted
+          path: sdks/web-ui-sdk/dist-hosted
+      - name: Build and push
+        id: push
+        env:
+          OWNER: ${{ github.repository_owner }}
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          registry="ghcr.io/$(echo "$OWNER" | tr '[:upper:]' '[:lower:]')"
+          echo "$TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
+          # deploy.sh refuses an image whose label names another commit.
+          label="org.opencontainers.image.revision=$COMMIT"
+          docker build -f services/workflows-service/Dockerfile.source --label "$label" \
+            --build-arg RELEASE="$COMMIT" --build-arg SHORT_SHA="${COMMIT:0:7}" \
+            -t "$registry/kyc-backend:$COMMIT" services/workflows-service
+          docker build --target prod --label "$label" \
+            -t "$registry/kyc-verification:$COMMIT" services/verification-service
+          docker build -f deploy/digitalocean/web.Dockerfile --label "$label" \
+            -t "$registry/kyc-web:$COMMIT" .
+          for name in backend verification web; do
+            docker push -q "$registry/kyc-$name:$COMMIT"
+            digest="$(docker image inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$registry/kyc-$name:$COMMIT" |
+              sed -n "s|^$registry/kyc-$name@||p" | head -n1)"
+            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "No digest for kyc-$name"; exit 1; }
+            echo "$name=$digest" >>"$GITHUB_OUTPUT"
+          done
+          docker logout ghcr.io
+
+  staging:
+    needs: images
+    runs-on: ubuntu-24.04
+    environment: staging
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/kyc-deploy
+        with:
+          commit: ${{ needs.images.outputs.commit }}
+          web: ${{ needs.images.outputs.web }}
+          backend: ${{ needs.images.outputs.backend }}
+          verification: ${{ needs.images.outputs.verification }}
+          host: ${{ vars.DEPLOY_HOST }}
+          ssh-key: ${{ secrets.DEPLOY_SSH_KEY }}
+          known-hosts: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          firewall-id: ${{ vars.DO_FIREWALL_ID }}
+          firewall-token: ${{ secrets.DO_FIREWALL_TOKEN }}
+      # Also when the run is cancelled mid-deploy, which may skip the action's own clean-up.
+      - name: Close SSH on the firewall
+        if: always()
+        env:
+          FIREWALL_ID: ${{ vars.DO_FIREWALL_ID }}
+          DO_TOKEN: ${{ secrets.DO_FIREWALL_TOKEN }}
+        run: deploy/digitalocean/bin/close-ssh.sh
+      - run: deploy/digitalocean/bin/smoke-check.sh "$KYC" "$BACKOFFICE" "$API"
+        env:
+          KYC: ${{ vars.KYC_DOMAIN }}
+          BACKOFFICE: ${{ vars.BACKOFFICE_DOMAIN }}
+          API: ${{ vars.API_DOMAIN }}
+          # Set to 1 once the allow lists in release.conf leave GitHub's runners out.
+          EXPECT_API_CLOSED: ${{ vars.EXPECT_API_CLOSED }}
+          EXPECT_BACKOFFICE_CLOSED: ${{ vars.EXPECT_BACKOFFICE_CLOSED }}
+
+  production:
+    # Pushes to dev only; a hand-started run stops at staging.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+    needs: [images, staging]
+    runs-on: ubuntu-24.04
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/kyc-deploy
+        with:
+          commit: ${{ needs.images.outputs.commit }}
+          web: ${{ needs.images.outputs.web }}
+          backend: ${{ needs.images.outputs.backend }}
+          verification: ${{ needs.images.outputs.verification }}
+          host: ${{ vars.DEPLOY_HOST }}
+          ssh-key: ${{ secrets.DEPLOY_SSH_KEY }}
+          known-hosts: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          firewall-id: ${{ vars.DO_FIREWALL_ID }}
+          firewall-token: ${{ secrets.DO_FIREWALL_TOKEN }}
+      # Also when the run is cancelled mid-deploy, which may skip the action's own clean-up.
+      - name: Close SSH on the firewall
+        if: always()
+        env:
+          FIREWALL_ID: ${{ vars.DO_FIREWALL_ID }}
+          DO_TOKEN: ${{ secrets.DO_FIREWALL_TOKEN }}
+        run: deploy/digitalocean/bin/close-ssh.sh
+      - run: deploy/digitalocean/bin/smoke-check.sh "$KYC" "$BACKOFFICE" "$API"
+        env:
+          KYC: ${{ vars.KYC_DOMAIN }}
+          BACKOFFICE: ${{ vars.BACKOFFICE_DOMAIN }}
+          API: ${{ vars.API_DOMAIN }}
+          # Set to 1 once the allow lists in release.conf leave GitHub's runners out.
+          EXPECT_API_CLOSED: ${{ vars.EXPECT_API_CLOSED }}
+          EXPECT_BACKOFFICE_CLOSED: ${{ vars.EXPECT_BACKOFFICE_CLOSED }}

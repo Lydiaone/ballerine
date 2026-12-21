@@ -1,0 +1,14 @@
+# State holds secrets (DB password, Spaces keys). Never commit.
+*.tfstate
+*.tfstate.*
+.terraform/
+crash.log
+crash.*.log
+*.tfvars
+!*.tfvars.example
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+# Local backend config may contain keys
+backend.tf

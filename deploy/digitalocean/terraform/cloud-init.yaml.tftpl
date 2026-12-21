@@ -1,0 +1,145 @@
+#cloud-config
+# No secrets here. The operator writes /opt/kyc/secrets/*.env by hand.
+package_update: true
+package_upgrade: true
+packages:
+  - docker.io
+  - docker-compose-v2
+  - unattended-upgrades
+
+users:
+  - name: ops
+    groups: [sudo]
+    shell: /bin/bash
+    sudo: "ALL=(ALL) NOPASSWD:ALL"
+    lock_passwd: true
+  # The docker group does not exist yet at this stage; runcmd adds deploy to it.
+  - name: deploy
+    shell: /bin/bash
+    lock_passwd: true
+
+write_files:
+  - path: /etc/docker/daemon.json
+    permissions: "0644"
+    content: |
+      {"log-driver":"json-file","log-opts":{"max-size":"20m","max-file":"5"},"live-restore":true}
+
+  - path: /etc/apt/apt.conf.d/20auto-upgrades
+    permissions: "0644"
+    content: |
+      APT::Periodic::Update-Package-Lists "1";
+      APT::Periodic::Unattended-Upgrade "1";
+
+  - path: /etc/apt/apt.conf.d/52kyc-unattended-upgrades
+    permissions: "0644"
+    content: |
+      Unattended-Upgrade::Automatic-Reboot "true";
+      Unattended-Upgrade::Automatic-Reboot-Time "04:00";
+
+  - path: /etc/ssh/sshd_config.d/10-kyc.conf.pending
+    permissions: "0644"
+    content: |
+      PermitRootLogin no
+      PasswordAuthentication no
+      KbdInteractiveAuthentication no
+      AllowUsers ops deploy
+
+  - path: /etc/systemd/system/kyc-backup.service
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=KYC database backup to Spaces
+      After=network-online.target docker.service
+      Wants=network-online.target
+
+      [Service]
+      Type=oneshot
+      User=deploy
+      ExecStart=/opt/kyc/bin/backup-db.sh
+
+  - path: /etc/systemd/system/kyc-backup.timer
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=Daily KYC database backup
+
+      [Timer]
+      OnCalendar=*-*-* 02:30:00 UTC
+      Persistent=true
+      RandomizedDelaySec=10m
+
+      [Install]
+      WantedBy=timers.target
+
+  # Staged here, installed with the right owner and mode in runcmd.
+  - path: /root/deploy-authorized_keys
+    permissions: "0600"
+    content: |
+%{ if ci_deploy_public_key != "" }
+      restrict,command="/opt/kyc/bin/deploy.sh --from-ssh" ${ci_deploy_public_key}
+%{ endif }
+
+  - path: /opt/kyc/bin/deploy.sh
+    permissions: "0755"
+    owner: deploy:deploy
+    defer: true
+    content: |
+      ${indent(6, deploy_sh)}
+
+  - path: /opt/kyc/bin/backup-db.sh
+    permissions: "0755"
+    owner: deploy:deploy
+    defer: true
+    content: |
+      ${indent(6, backup_db_sh)}
+
+  - path: /opt/kyc/bin/make-secrets.sh
+    permissions: "0755"
+    owner: deploy:deploy
+    defer: true
+    content: |
+      ${indent(6, make_secrets_sh)}
+
+  - path: /opt/kyc/release.conf
+    permissions: "0644"
+    owner: deploy:deploy
+    defer: true
+    content: |
+      REGISTRY=${image_registry}
+      ENVIRONMENT=${environment}
+      KYC_DOMAIN=${kyc_domain}
+      BACKOFFICE_DOMAIN=${backoffice_domain}
+      API_DOMAIN=${api_domain}
+      ACME_EMAIL=${acme_email}
+      # Optional, read by deploy.sh: BACKOFFICE_ALLOWED_IPS, API_ALLOWED_IPS (space-separated
+      # ranges), KYC_FRAME_ANCESTORS, BACKEND_MEM_LIMIT, VERIFICATION_MEM_LIMIT.
+
+runcmd:
+  - usermod -aG docker deploy
+  - systemctl enable --now docker
+  # Directories
+  - install -d -m 0755 -o deploy -g deploy /opt/kyc /opt/kyc/bin /opt/kyc/releases
+  - install -d -m 0750 -o root -g deploy /opt/kyc/secrets
+  # deploy.sh, backup-db.sh and release.conf are written after this (defer: true), as deploy.
+  # Deploy user's authorized_keys: one restricted line, or empty.
+  - install -d -m 0700 -o deploy -g deploy /home/deploy/.ssh
+  - install -m 0600 -o deploy -g deploy /root/deploy-authorized_keys /home/deploy/.ssh/authorized_keys
+  - rm -f /root/deploy-authorized_keys
+  # ops gets root's keys BEFORE sshd is restricted and restarted.
+  - install -d -m 0700 -o ops -g ops /home/ops/.ssh
+  - install -m 0600 -o ops -g ops /root/.ssh/authorized_keys /home/ops/.ssh/authorized_keys
+  # Swap: 2 GB if the machine has less than 6 GB of memory.
+  - |
+    if [ "$(awk '/MemTotal/ {print $2}' /proc/meminfo)" -lt 6000000 ] && ! swapon --show | grep -q /swapfile; then
+      fallocate -l 2G /swapfile
+      chmod 600 /swapfile
+      mkswap /swapfile
+      swapon /swapfile
+      echo '/swapfile none swap sw 0 0' >> /etc/fstab
+    fi
+  # Backup timer
+  - systemctl daemon-reload
+  - systemctl enable --now kyc-backup.timer
+  # SSH hardening last. Check the config first so a typo cannot lock us out.
+  - mv /etc/ssh/sshd_config.d/10-kyc.conf.pending /etc/ssh/sshd_config.d/10-kyc.conf
+  - sshd -t && systemctl restart ssh

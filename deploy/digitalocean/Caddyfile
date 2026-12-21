@@ -1,0 +1,151 @@
+# HTTPS front for the KYC system: three addresses, certificates from Let's Encrypt. Built into the
+# web image (web.Dockerfile); its settings come from docker-compose.yml.
+#
+#   KYC_DOMAIN         The verification page, and the end-user API it calls (collection-flow).
+#   BACKOFFICE_DOMAIN  The Back Office and the API it calls. Optionally limited to some addresses.
+#   API_DOMAIN         Server-to-server API (creating verifications) and the health check.
+#
+# Only the paths each address needs are passed to the backend; the rest of the API, and its
+# documentation at /api, are not reachable from outside.
+{
+	email {$ACME_EMAIL}
+	# No admin API: the configuration only changes with a new image.
+	admin off
+	# Nothing sits in front of Caddy: it ignores X-Forwarded-For from clients and passes the
+	# client's own address to the backend, which trusts exactly one proxy.
+}
+
+(common) {
+	encode zstd gzip
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+		-Server
+		-X-Powered-By
+	}
+	log {
+		output stdout
+		# Cookies and Authorization headers are left out of the log by default. Verification links
+		# carry their token after "#", which browsers never send.
+		format json
+	}
+}
+
+(backend) {
+	reverse_proxy backend:3000 {
+		# Photos are uploaded through here; the backend sets its own, smaller limits.
+		transport http {
+			read_timeout 120s
+			write_timeout 120s
+		}
+	}
+}
+
+# Caddy sorts handle blocks by their matchers, not by the order written here. Each site therefore
+# has at most one level of handles whose order matters, with the address check outside the rest.
+
+{$KYC_DOMAIN} {
+	import common
+	request_body {
+		max_size 30MB
+	}
+	header {
+		Permissions-Policy "camera=(self), microphone=(), geolocation=(), payment=(), usb=()"
+		# The page's own policy is in its HTML; this adds who may frame it (not possible in HTML).
+		Content-Security-Policy "frame-ancestors {$KYC_FRAME_ANCESTORS}"
+	}
+
+	@endUserApi path /api/v1/collection-flow/*
+	handle @endUserApi {
+		import backend
+	}
+	@otherApi path /api /api/*
+	handle @otherApi {
+		respond 404
+	}
+	handle {
+		root * /srv/kyc
+		@hashed path /assets/*
+		header @hashed Cache-Control "public, max-age=31536000, immutable"
+		@page not path /assets/*
+		header @page Cache-Control "no-cache"
+		try_files {path} /index.html
+		file_server
+	}
+}
+
+{$BACKOFFICE_DOMAIN} {
+	import common
+	request_body {
+		max_size 30MB
+	}
+	header {
+		X-Frame-Options DENY
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+	}
+
+	@outside not remote_ip {$BACKOFFICE_ALLOWED_IPS}
+	handle @outside {
+		respond 403
+	}
+	handle {
+		# Only the parts of the API the Back Office calls.
+		@backOfficeApi {
+			path /api/v1/internal/* /api/v1/case-management/* /api/v1/metrics/* /api/v1/external/*
+			not path /api/v1/external/swagger*
+		}
+		handle @backOfficeApi {
+			# Reviewers' sessions are cookies: refuse changes sent from any other page (another
+			# site, or another subdomain of yours). Browsers send Origin with every such request.
+			@forged {
+				not method GET HEAD OPTIONS
+				not header Origin https://{$BACKOFFICE_DOMAIN}
+			}
+			respond @forged 403
+			import backend
+		}
+		@otherApi path /api /api/*
+		handle @otherApi {
+			respond 404
+		}
+		handle {
+			reverse_proxy backoffice:80
+		}
+	}
+}
+
+{$API_DOMAIN} {
+	import common
+	request_body {
+		max_size 30MB
+	}
+
+	# For the uptime checks; open to all.
+	@health path /api/v1/_health/ready
+	handle @health {
+		import backend
+	}
+	@outside not remote_ip {$API_ALLOWED_IPS}
+	handle @outside {
+		respond 403
+	}
+	handle {
+		@serverApi {
+			path /api/v1/external/*
+			not path /api/v1/external/swagger*
+		}
+		handle @serverApi {
+			import backend
+		}
+		handle {
+			respond 404
+		}
+	}
+}
+
+# Stands in for Ballerine's discontinued Unified API, on the internal network only (port 8404 is
+# not published).
+http://:8404 {
+	respond 404
+}

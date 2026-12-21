@@ -1,0 +1,88 @@
+# Deploys one release to one server: opens SSH on the server's firewall for this runner only,
+# asks the server's deploy.sh to deploy the commit, and closes SSH again, whatever happened.
+name: KYC deploy
+description: Deploy a release of the KYC system to a DigitalOcean server
+
+inputs:
+  commit:
+    description: Full commit id of the release (its images must be pushed)
+    required: true
+  web:
+    description: Digest of the release's kyc-web image (sha256:...)
+    required: true
+  backend:
+    description: Digest of the release's kyc-backend image
+    required: true
+  verification:
+    description: Digest of the release's kyc-verification image
+    required: true
+  host:
+    description: The server's address (IPv4)
+    required: true
+  ssh-key:
+    description: Private key of the server's deploy user (which may only run deploy.sh)
+    required: true
+  known-hosts:
+    description: The server's host key line
+    required: true
+  firewall-id:
+    description: The server's DigitalOcean cloud firewall
+    required: true
+  firewall-token:
+    description: DigitalOcean token limited to firewalls
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Deploy
+      shell: bash
+      env:
+        COMMIT: ${{ inputs.commit }}
+        WEB: ${{ inputs.web }}
+        BACKEND: ${{ inputs.backend }}
+        VERIFICATION: ${{ inputs.verification }}
+        HOST: ${{ inputs.host }}
+        SSH_KEY: ${{ inputs.ssh-key }}
+        KNOWN_HOSTS: ${{ inputs.known-hosts }}
+        FIREWALL_ID: ${{ inputs.firewall-id }}
+        DO_TOKEN: ${{ inputs.firewall-token }}
+      run: |
+        set -euo pipefail
+        [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]] || { echo "Not a commit id: $COMMIT"; exit 1; }
+        for digest in "$WEB" "$BACKEND" "$VERIFICATION"; do
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "Not an image digest: $digest"; exit 1; }
+        done
+        [[ "$FIREWALL_ID" =~ ^[0-9a-f-]{36}$ ]] || { echo "DO_FIREWALL_ID is not a firewall id."; exit 1; }
+        [[ "$HOST" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || { echo "DEPLOY_HOST must be the server's IPv4 address."; exit 1; }
+
+        dir="$(mktemp -d)"
+        chmod 700 "$dir"
+        printf '%s\n' "$SSH_KEY" >"$dir/key"
+        printf '%s\n' "$KNOWN_HOSTS" >"$dir/known_hosts"
+        chmod 600 "$dir/key"
+
+        address="$(curl -fsS -m 10 https://api.ipify.org)"
+        [[ "$address" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Could not find this runner's address."; exit 1; }
+        # close-ssh.sh removes the rule again in a later step, even if this one is cut short.
+        echo "$address" >"$RUNNER_TEMP/kyc-ssh-address"
+        rule="{\"inbound_rules\":[{\"protocol\":\"tcp\",\"ports\":\"22\",\"sources\":{\"addresses\":[\"$address/32\"]}}]}"
+        firewall() {
+          curl -fsS -m 30 -X "$1" -H "Authorization: Bearer $DO_TOKEN" -H 'Content-Type: application/json' \
+            -d "$rule" "https://api.digitalocean.com/v2/firewalls/$FIREWALL_ID/rules" -o /dev/null
+        }
+        close() {
+          firewall DELETE || echo "::error::Could not remove the SSH rule for $address from the firewall; remove it by hand."
+          rm -rf "$dir"
+        }
+        trap close EXIT
+        firewall POST
+        # The rule takes a moment to apply.
+        for _ in $(seq 20); do
+          timeout 5 bash -c "</dev/tcp/$HOST/22" 2>/dev/null && break
+          sleep 3
+        done
+
+        ssh -i "$dir/key" -o IdentitiesOnly=yes -o UserKnownHostsFile="$dir/known_hosts" \
+          -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20 \
+          "deploy@$HOST" "deploy $COMMIT $WEB $BACKEND $VERIFICATION"

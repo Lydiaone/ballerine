@@ -1,0 +1,30 @@
+# Override for running the demo stack on its own, next to other stacks, for the load test.
+# Use it with: docker compose -p kycload --project-directory deploy
+#   -f deploy/docker-compose.yml -f deploy/local-demo/docker-compose.local-demo.yml
+#   -f deploy/digitalocean/load-test/docker-compose.load-test.yml
+services:
+  ballerine-postgres:
+    container_name: kycload-postgres
+    ports: !override []
+    networks:
+      default:
+        # The backend reaches the database as "postgres".
+        aliases: [postgres]
+
+  ballerine-workflow-service:
+    container_name: kycload-backend
+    ports: !override
+      - '127.0.0.1:3105:3000'
+
+  unified-api-stub:
+    container_name: kycload-unified-api-stub
+
+  verification-service:
+    container_name: kycload-verification
+    ports: !override []
+
+networks:
+  default:
+    ipam:
+      config: !override
+        - subnet: 172.30.253.0/24

@@ -1,0 +1,16 @@
+# Copy to staging.tfvars (git-ignored) and fill in. No real values here.
+environment          = "staging"
+region               = "fra1"
+name_suffix          = "mycompany"
+droplet_size         = "s-2vcpu-4gb"
+ssh_key_fingerprints = ["aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:99"]
+ssh_allowed_cidrs    = ["203.0.113.10/32"] # office / VPN. Never 0.0.0.0/0.
+ci_deploy_public_key = ""                  # ssh-ed25519 AAAA... ci-deploy
+image_registry       = "ghcr.io/example-org"
+kyc_domain           = "kyc.staging.example.com"
+backoffice_domain    = "backoffice.staging.example.com"
+api_domain           = "api.staging.example.com"
+dns_zone             = "" # set to "example.com" to let Terraform create DNS records
+db_size              = "db-s-1vcpu-2gb"
+db_node_count        = 1
+alert_emails         = ["ops@example.com"]

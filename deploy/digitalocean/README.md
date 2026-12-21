@@ -1,0 +1,249 @@
+# Running the KYC system on DigitalOcean
+
+How the KYC system runs in staging and production: what is where, how to set up a new
+environment, how releases reach it, and how backups are made and restored.
+
+## What runs where
+
+One droplet per environment runs four containers (see [docker-compose.yml](docker-compose.yml)):
+
+| Container | What it does | Reachable from |
+| --- | --- | --- |
+| `web` (Caddy) | HTTPS for the three addresses below, Let's Encrypt certificates, the verification page's files | the internet, ports 80 and 443 |
+| `backend` | the API, the Back Office's API and the verification flow | `web` only |
+| `verification` | document reading and face match | `backend` only; it has no internet access |
+| `backoffice` | the Back Office's files | `web` only |
+
+Outside the droplet, all private to the environment:
+
+- **Managed PostgreSQL 17**, reachable only from the droplet over the private network.
+- **Spaces bucket for photos.** The backend encrypts every photo before storing it. Versioned, so a deleted or overwritten photo can be recovered for 30 days.
+- **Spaces bucket for database backups.** Encrypted dumps, kept 35 days.
+
+The three addresses each pass on only their own part of the API ([Caddyfile](Caddyfile)):
+
+| Address | Serves | API paths passed on |
+| --- | --- | --- |
+| `KYC_DOMAIN`, e.g. verify.example.com | the verification page that people open from their link | `/api/v1/collection-flow/*` |
+| `BACKOFFICE_DOMAIN`, e.g. review.example.com | the Back Office, for reviewers | the parts it calls: `internal`, `case-management`, `metrics`, `external`. Can be limited to office addresses |
+| `API_DOMAIN`, e.g. api.example.com | your servers creating verifications | `/api/v1/external/*`, and the health check. Can be limited to your servers' addresses |
+
+The API documentation is not reachable on any of them. On the Back Office address, Caddy refuses
+any change (anything but a read) sent from another page, by its `Origin` header: reviewers' sessions
+are cookies, and this stops other sites, and your other subdomains, from acting for them.
+
+The allow lists are `BACKOFFICE_ALLOWED_IPS` and `API_ALLOWED_IPS` in `/opt/kyc/release.conf`
+(space-separated address ranges). The Back Office itself calls the server API (`external`), so
+narrowing `API_ALLOWED_IPS` only closes the server API to others if `BACKOFFICE_ALLOWED_IPS` is
+narrowed too. After editing release.conf, run `sudo -u deploy /opt/kyc/bin/deploy.sh apply`.
+
+## Setting up an environment
+
+Do this for staging first, then for production. The two share nothing: not keys, not
+secrets, not data.
+
+1. **Create the infrastructure** with Terraform, as described in
+   [terraform/README-terraform.md](terraform/README-terraform.md). This makes the droplet, the
+   database, both buckets with their own keys, the firewall, the alerts and the uptime checks.
+   The droplet sets itself up on first boot (Docker, users, SSH hardening, backup timer).
+
+2. **Point DNS** for the three addresses at `terraform output reserved_ip`, unless Terraform
+   manages your DNS zone.
+
+3. **Give the app's database user its database.** On PostgreSQL 15 and later, a new user can't
+   create tables. From the droplet, run once, connected as the admin user
+   (`terraform output -raw database_admin_private_uri`):
+   `ALTER DATABASE kyc OWNER TO kyc_app;`
+   For example: `docker run --rm -it postgres:17 psql "<admin uri, with /kyc instead of /defaultdb>"`.
+
+4. **Make the backup key pair**, once for both environments, on a trusted computer, not a server:
+
+   ```sh
+   openssl req -x509 -newkey rsa:4096 -nodes -days 3650 -subj /CN=kyc-backups \
+     -keyout backup-private.pem -out backup-recipient.pem
+   ```
+
+   `backup-recipient.pem` goes on the servers. It can only lock backups, not open them.
+   `backup-private.pem` opens every backup. Store it offline, in at least two places that two
+   different people control (for example a password manager and a sealed envelope in a safe).
+   Then delete it from the computer you made it on.
+
+5. **Write the secrets.** SSH to the droplet as `ops`, then:
+
+   ```sh
+   sudo /opt/kyc/bin/make-secrets.sh
+   sudoedit /opt/kyc/secrets/backend.env    # fill in every CHANGE_ME from terraform output
+   sudoedit /opt/kyc/secrets/backup.env
+   sudo install -m 640 -g deploy /dev/stdin /opt/kyc/secrets/backup-recipient.pem < backup-recipient.pem
+   ```
+
+   The script generates every random secret. **Copy the `FILE_ENCRYPTION_KEYS` line from
+   `backend.env` into the offline record next to the backup key.** Without it, every stored
+   photo is unreadable. The backups don't contain it: they only contain the database.
+
+6. **Let the server pull images.** If the images in GitHub's registry are private, log in once
+   as the deploy user with a GitHub token that can only read packages:
+   `sudo -u deploy docker login ghcr.io -u <github user>`.
+
+7. **Deploy a release** (next section), then add the first reviewers (the section after it).
+
+8. **Set up the pipeline's access**, so later releases deploy themselves:
+   - Make an SSH key pair for the pipeline, and set its public half as Terraform's
+     `ci_deploy_public_key`. That key can only run `deploy.sh`: deploy a release, roll back, or
+     show the status. It cannot open a shell.
+   - Make a DigitalOcean token that can only read and update firewalls. The pipeline uses it to
+     open SSH for its own address during a deploy, and closes it again afterwards.
+   - In GitHub, under Settings > Environments, create `staging` and `production`, with the
+     secrets and variables listed at the top of
+     [.github/workflows/kyc-release.yml](../../.github/workflows/kyc-release.yml). Give
+     `production` required reviewers, and limit both to deployments from the `dev` branch.
+   - A DigitalOcean token can't be limited to one firewall. Keep production in its own
+     DigitalOcean team, so staging's token can't change production's firewall.
+   - Disable upstream Ballerine's workflows in this repository (Actions > each workflow >
+     Disable workflow): several run on pushes to `dev`, publish their own images under your
+     account, and target infrastructure you don't own. Keep only `KYC release`.
+
+## Releases
+
+A release is a commit. The pipeline ([kyc-release.yml](../../.github/workflows/kyc-release.yml))
+runs on every push to `dev`:
+
+1. It runs the backend, verification service and verification page tests.
+2. It builds three images from the commit, labelled with it, and pushes them to GitHub's
+   registry: `kyc-backend`, `kyc-verification` and `kyc-web`. It notes each image's digest.
+3. It deploys to staging and runs [bin/smoke-check.sh](bin/smoke-check.sh) from outside.
+4. It waits for approval in GitHub, then deploys to production and checks it the same way.
+
+Both deploys name the images by digest, so the approved images are the ones that run, even if
+someone pushes the same tag again in between.
+
+On the server, [bin/deploy.sh](bin/deploy.sh) does the work:
+
+1. It pulls the images by digest and refuses any whose label names another commit.
+2. It takes the compose file and scripts from that release's web image, so they always match.
+3. It starts the release and waits until every container is healthy.
+4. It checks the three addresses.
+5. If anything fails, it starts the previous release again.
+
+From an `ops` session you can run it as the deploy user:
+
+```sh
+sudo -u deploy /opt/kyc/bin/deploy.sh status
+sudo -u deploy /opt/kyc/bin/deploy.sh apply
+sudo -u deploy /opt/kyc/bin/deploy.sh <commit> <web digest> <backend digest> <verification digest>
+```
+
+Rolling back is a separate command, in its own block so it isn't run by accident:
+
+```sh
+sudo -u deploy /opt/kyc/bin/deploy.sh rollback
+```
+
+**Database migrations aren't rolled back.** They run when the backend starts. Write each one so
+the release before it still works with the database: add columns and tables in one release,
+and stop using old ones before dropping them in a later one.
+
+## Reviewer accounts
+
+Reviewers sign in with a password and a code from an authenticator app. Accounts are made
+only on the server, with the backend's own command. Run it from an `ops` session:
+
+```sh
+sudo -u deploy docker exec -it kyc-backend-1 node dist/scripts/reviewer.js add jane@example.com --first-name Jane --last-name Doe
+sudo -u deploy docker exec -it kyc-backend-1 node dist/scripts/reviewer.js list
+```
+
+`add` prints a generated password and the authenticator secret once; hand them to the reviewer
+in person or over a channel you trust. Until the Back Office is built with a field for the code,
+reviewers type the six-digit code straight after their password, in the password field.
+`reset`, `unlock`, `sign-out`, `disable` and `enable` cover the rest.
+
+## Backups and restoring
+
+- **The managed database's own backups.** DigitalOcean keeps daily backups and allows a restore
+  to any moment in the last 7 days, into a new cluster (Databases > the cluster > Backups).
+  This is the first choice after a mistake in the data.
+- **The nightly encrypted dump.** [bin/backup-db.sh](bin/backup-db.sh) runs at 02:30 UTC
+  (`kyc-backup.timer`). It writes `db/<environment>/…` to the backups bucket, kept 35 days. This
+  covers what the managed backups don't: older mistakes, or losing the cluster or the account.
+  Check that it ran: `systemctl status kyc-backup.service` and `journalctl -u kyc-backup.service`.
+  Set `BACKUP_PING_URL` to a dead man's switch (such as healthchecks.io) to be told when it stops.
+- **Photos.** The photos bucket keeps old versions for 30 days. The bucket has no copy in a
+  second region. If losing the region is a risk you need covered, copy the bucket elsewhere on
+  a schedule: the photos are already encrypted.
+- **Keys.** `FILE_ENCRYPTION_KEYS` and `backup-private.pem` live only in the offline record and
+  on the servers. Losing them loses the data, however good the backups are.
+
+**Test a restore every month**, and after any change to backups. Use a trusted computer with
+Docker, the private key, and a `restore.env`. That file holds the lines of the server's
+`backup.env` other than `BACKUP_DATABASE_URL`, which stays on the server:
+
+```sh
+deploy/digitalocean/bin/restore-check.sh --settings restore.env --key backup-private.pem
+```
+
+It downloads the newest dump and checks that the whole file decrypts. A changed or truncated
+file is refused. It then restores the dump into a throwaway database, and prints what it holds:
+migrations, reviewers, cases and the newest case. The decrypted dump never touches the disk.
+With `--into <database url>`, it restores into a new, empty database instead, for a real
+recovery. It asks first.
+
+The server's backup key can write and delete in the backups bucket; versioning keeps a deleted
+or overwritten backup for 7 days. Anyone with the public certificate could also make a backup
+file of their own. So restore only from this bucket. If an attacker on the server is a risk you
+need covered, copy the backups regularly to a second account that the server can't write to.
+
+## Monitoring
+
+Terraform sets these up, and they email `alert_emails`:
+
+- **Uptime checks** on the three addresses: down for 2 minutes, or a certificate expiring
+  within 14 days.
+- **Droplet alerts**: CPU above 80% or memory above 85% for 10 minutes, disk above 80%.
+- **Database alerts**: CPU, memory and disk.
+
+Logs stay on the droplet, rotated at 5 × 20 MB per container:
+`sudo -u deploy docker compose -p kyc logs -f backend`. The backend's log has no photos,
+passwords or tokens; it does have case and user ids. To keep logs longer, or to search them
+across releases, ship them to a log service. Choose one that may hold personal data under
+your contracts.
+
+## Before going live
+
+- [ ] Staging runs the release that goes to production, and has passed the smoke check.
+- [ ] A restore from staging's backup has been tested with `restore-check.sh`.
+- [ ] The offline record holds `FILE_ENCRYPTION_KEYS` for each environment, and
+      `backup-private.pem`. Two people know where they are.
+- [ ] The load test ([load-test/README.md](load-test/README.md)) has run against staging.
+- [ ] A penetration test of staging by an outside firm, before real users. Scope:
+  - the three addresses;
+  - the verification page and its API;
+  - the Back Office with a reviewer account;
+  - the server-to-server API with a customer key.
+
+  `deploy/local-demo/security-check.sh` is our own check of the same things. An outside
+  test is still needed.
+- [ ] `BACKOFFICE_ALLOWED_IPS` and `API_ALLOWED_IPS` in `/opt/kyc/release.conf` are narrowed
+      to your office and server addresses, if those are fixed.
+- [ ] Production's GitHub environment has required reviewers.
+- [ ] The repository is private. It holds the system's design and security checks.
+
+## Known limits
+
+- **Outdated Node.js in the backend image.** The backend runs on Node.js 18.17, taken with its
+  dependencies from Ballerine's last published image. Node 18 no longer gets security fixes;
+  Caddy in front re-parses every request, which blunts the HTTP parser issues, but not the rest.
+  Rebuilding the backend on a current Node.js with a committed lockfile is the fix. It needs the
+  dependencies downloaded once, and a full test run.
+
+- **Back Office image.** It is Ballerine's last published one, pinned. It has no field for the
+  two-factor code (reviewers type the code after the password), and it can't be patched until
+  it is built from source.
+- **Automatic checks run one at a time**, about 5 seconds each. A burst of 20 people at once
+  waits up to about 2 minutes for a result. That is plenty for 5,000 verifications a year.
+- **Dependency lockfile.** The verification page's dependencies are installed without a frozen
+  lockfile (the committed lockfile is out of date), so two builds can resolve different
+  versions. Commit an updated `pnpm-lock.yaml` and switch the pipeline to a frozen install.
+- **The backend's dependencies** come from Ballerine's last published image, pinned by digest
+  ([Dockerfile.source](../../services/workflows-service/Dockerfile.source)). Keep a copy of that
+  image in a registry of your own; if it disappears upstream, the backend can't be built.

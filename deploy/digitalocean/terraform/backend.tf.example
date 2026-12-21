@@ -1,0 +1,32 @@
+# Copy to backend.tf and fill in. Create the state bucket by hand first.
+#
+# !!! WARNING !!!
+# Terraform state contains the database password and the Spaces secret keys in
+# plain text. The state bucket must be:
+#   - PRIVATE (never public),
+#   - SEPARATE from the photos and backups buckets,
+#   - accessed with its OWN Spaces key (not the app or backup key),
+#   - never committed to git. Do not commit backend.tf with real keys either:
+#     pass the key via AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY env vars.
+#
+# Use a different `key` per environment, e.g. staging/terraform.tfstate.
+terraform {
+  backend "s3" {
+    bucket = "kyc-tfstate-CHANGE-ME"
+    key    = "production/terraform.tfstate"
+
+    region    = "us-east-1" # dummy value, required by the S3 backend
+    endpoints = { s3 = "https://fra1.digitaloceanspaces.com" }
+
+    skip_credentials_validation = true
+    skip_metadata_api_check     = true
+    skip_region_validation      = true
+    skip_requesting_account_id  = true
+    skip_s3_checksum            = true # needed with newer Terraform/OpenTofu S3 backends
+
+    # State locking via a lock file in the bucket. Needs Terraform >= 1.10.
+    # On older versions delete this line: there is then NO locking, so make sure
+    # only one person runs apply at a time.
+    use_lockfile = true
+  }
+}

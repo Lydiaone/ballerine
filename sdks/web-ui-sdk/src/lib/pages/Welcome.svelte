@@ -94,5 +94,7 @@
     background: var(--background);
     line-height: var(--line-height);
     text-align: center;
+    /* A very short screen scrolls instead of cutting the button off. */
+    overflow-y: auto;
   }
 </style>

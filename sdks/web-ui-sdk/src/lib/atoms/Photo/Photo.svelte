@@ -37,6 +37,7 @@
     flex: 1;
   }
   img {
+    border: var(--border);
     border-radius: var(--border-radius);
     margin: var(--margin);
     max-width: 100%;

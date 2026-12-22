@@ -277,16 +277,18 @@
 
 <style>
   .liveness {
-    --gold: var(--general-colors-primary, #ac8450);
-    --gold-soft: color-mix(in srgb, var(--gold) 16%, transparent);
-    --ink: #16161d;
-    --muted: #6e6e78;
+    --accent: var(--general-colors-primary, #ff233b);
+    --accent-soft: color-mix(in srgb, var(--accent) 18%, transparent);
+    --done: #34c77b;
+    --ink: var(--general-colors-secondary, #f4f6fb);
+    --muted: #8a93a6;
+    --line: rgba(255, 255, 255, 0.1);
     box-sizing: border-box;
     height: 100%;
     display: flex;
     flex-direction: column;
     align-items: center;
-    padding: 76px 24px 24px;
+    padding: 88px 24px 24px;
     position: var(--position, relative);
     background: var(--background);
     text-align: center;
@@ -301,7 +303,7 @@
     font-weight: 700;
     letter-spacing: 0.16em;
     text-transform: uppercase;
-    color: var(--gold);
+    color: var(--accent);
   }
   .instruction {
     margin: 10px 0 0;
@@ -330,10 +332,10 @@
     inset: 12px;
     overflow: hidden;
     border-radius: 50%;
-    background: #1d1d24;
+    background: #10141c;
     box-shadow:
-      0 22px 50px rgba(22, 22, 29, 0.18),
-      inset 0 0 0 1px rgba(255, 255, 255, 0.35);
+      0 24px 60px rgba(0, 0, 0, 0.55),
+      inset 0 0 0 1px rgba(255, 255, 255, 0.12);
   }
   .viewport video {
     width: 100%;
@@ -367,13 +369,15 @@
     stroke-width: 2.6;
   }
   .ring .track {
-    stroke: rgba(22, 22, 29, 0.08);
+    stroke: var(--line);
   }
   .ring .bar {
-    stroke: var(--gold);
+    stroke: var(--accent);
     stroke-linecap: round;
-    transition: stroke-dashoffset 0.25s ease-out;
-    filter: drop-shadow(0 0 3px color-mix(in srgb, var(--gold) 55%, transparent));
+    transition:
+      stroke-dashoffset 0.25s ease-out,
+      stroke 0.3s ease;
+    filter: drop-shadow(0 0 4px color-mix(in srgb, var(--accent) 60%, transparent));
   }
 
   .guide {
@@ -390,9 +394,9 @@
     background: linear-gradient(
       180deg,
       transparent,
-      color-mix(in srgb, var(--gold) 35%, transparent)
+      color-mix(in srgb, var(--accent) 30%, transparent)
     );
-    border-bottom: 2px solid color-mix(in srgb, var(--gold) 80%, white);
+    border-bottom: 2px solid color-mix(in srgb, var(--accent) 80%, white);
     animation: scan 2.2s ease-in-out infinite;
   }
 
@@ -434,7 +438,7 @@
     inset: 0;
     display: grid;
     place-items: center;
-    background: rgba(22, 22, 29, 0.35);
+    background: rgba(8, 10, 14, 0.45);
     backdrop-filter: blur(6px);
     animation: fade-in 0.3s ease-out;
   }
@@ -444,11 +448,11 @@
     animation: pop 0.45s cubic-bezier(0.2, 1.4, 0.4, 1);
   }
   .success-overlay circle {
-    fill: var(--gold);
+    fill: var(--done);
   }
   .success-overlay path {
     fill: none;
-    stroke: #fff;
+    stroke: #06130c;
     stroke-width: 3.5;
     stroke-linecap: round;
     stroke-linejoin: round;
@@ -457,14 +461,15 @@
     animation: draw 0.4s 0.2s ease-out forwards;
   }
   .stage.success .ring .bar {
-    filter: drop-shadow(0 0 6px color-mix(in srgb, var(--gold) 70%, transparent));
+    stroke: var(--done);
+    filter: drop-shadow(0 0 6px color-mix(in srgb, var(--done) 70%, transparent));
   }
 
   .chips {
     display: flex;
     flex-wrap: wrap;
     justify-content: center;
-    gap: 8px;
+    gap: 6px;
     margin: 24px 0 0;
     padding: 0;
     list-style: none;
@@ -473,13 +478,13 @@
     display: flex;
     align-items: center;
     gap: 6px;
-    padding: 8px 14px;
-    border: 1px solid rgba(22, 22, 29, 0.08);
+    padding: 8px 12px;
+    border: 1px solid var(--line);
     border-radius: 999px;
-    background: #fff;
+    background: rgba(255, 255, 255, 0.04);
     font-size: 13px;
     font-weight: 600;
-    color: #9a9aa3;
+    color: var(--muted);
     transition: all 0.25s ease;
   }
   .chip svg {
@@ -493,32 +498,35 @@
   }
   .chip.active {
     color: var(--ink);
-    border-color: var(--gold);
-    box-shadow: 0 0 0 4px var(--gold-soft);
+    border-color: var(--accent);
+    box-shadow: 0 0 0 4px var(--accent-soft);
   }
   .chip.done {
-    color: #fff;
-    background: var(--gold);
-    border-color: transparent;
+    color: var(--done);
+    background: color-mix(in srgb, var(--done) 14%, transparent);
+    border-color: color-mix(in srgb, var(--done) 40%, transparent);
   }
 
   .retry {
     margin: 24px 0 0;
-    padding: 14px 32px;
+    padding: 15px 32px;
     border: none;
-    border-radius: 999px;
-    background: var(--gold);
+    border-radius: 16px;
+    background: var(--accent);
+    box-shadow: 0 10px 28px color-mix(in srgb, var(--accent) 28%, transparent);
     color: #fff;
     font: inherit;
-    font-weight: 600;
+    font-size: 16px;
+    font-weight: 700;
     cursor: pointer;
   }
 
   .tip {
     margin: auto 0 0;
     padding-top: 20px;
-    font-size: 12px;
-    color: #8c8c96;
+    font-size: 13px;
+    line-height: 1.45;
+    color: var(--muted);
   }
 
   @keyframes shimmer {

@@ -24,6 +24,13 @@ export const CheckFlag = {
   EXPIRED: 'document-expired',
   SIDES_DIFFER: 'document-sides-differ',
   NAME_NOT_PRINTED: 'name-not-found-in-printed-text',
+  /** Nothing of the name the product gave for the person is in the document's zone. */
+  NAME_DIFFERS: 'name-differs-from-the-one-given',
+  /**
+   * Part of the name the product gave is in the document's zone; part is not, or is spelled
+   * differently.
+   */
+  NAME_MAY_DIFFER: 'name-may-differ-from-the-one-given',
   NO_PORTRAIT: 'no-portrait-on-document',
   /** The selfie is the very file that was sent as a photo of the document. */
   SELFIE_IS_DOCUMENT_PHOTO: 'selfie-same-as-document-photo',
@@ -59,6 +66,10 @@ const FLAG_TEXT: Record<TCheckFlag, string> = {
   [CheckFlag.EXPIRED]: 'The document has expired',
   [CheckFlag.SIDES_DIFFER]: 'Front and back do not belong together',
   [CheckFlag.NAME_NOT_PRINTED]: 'The name that was read is not in the printed text',
+  [CheckFlag.NAME_DIFFERS]:
+    'The name on the document is not the name the product gave for this person',
+  [CheckFlag.NAME_MAY_DIFFER]:
+    'The name on the document is not quite the name the product gave for this person',
   [CheckFlag.NO_PORTRAIT]: 'No portrait was found on the document',
   [CheckFlag.SELFIE_IS_DOCUMENT_PHOTO]: 'The selfie is the same file as a photo of the document',
   [CheckFlag.PHOTO_HANDED_IN_BEFORE]:

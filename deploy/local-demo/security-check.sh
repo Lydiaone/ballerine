@@ -12,22 +12,55 @@ API="${API_URL:-http://localhost:3000/api/v1}"
 WORK="$(mktemp -d)"
 # Stands in for the product's server during the run.
 # Another stack than the demo's can be checked by naming its containers and its API_URL. For one
-# that stores photos in a bucket, STORED_FILES_ROOT is where the backend container sees the bucket.
+# that stores photos in a bucket, STORED_FILES_ROOT is where the backend container sees the bucket,
+# or STORED_FILES_DIR where this machine does. The local rehearsal of the DigitalOcean setup
+# (deploy/digitalocean/local/rehearse.sh security) sets the rest: SQL_USER and SQL_DB, API_KEY,
+# SINK_NETWORK, and a reviewer who signs in with two-factor (REVIEWER_EMAIL, REVIEWER_PASSWORD,
+# REVIEWER_TOTP_SECRET).
 BACKEND="${BACKEND:-workflow-service}"
 POSTGRES="${POSTGRES:-postgres}"
 STORED_FILES_ROOT="${STORED_FILES_ROOT:-/}"
+STORED_FILES_DIR="${STORED_FILES_DIR:-}"
+SQL_USER="${SQL_USER:-admin}"
+SQL_DB="${SQL_DB:-postgres}"
+REVIEWER_EMAIL="${REVIEWER_EMAIL:-admin@admin.com}"
+REVIEWER_PASSWORD="${REVIEWER_PASSWORD:-admin}"
 SINK="kyc-webhook-check-$BACKEND"
 customer=""
+# The product's addresses for messages before the run, put back afterwards.
+saved_subscriptions=""
+subscriptions_saved=""
 finish() {
-  # The demo's product goes back to having no address for messages.
-  [ -n "$customer" ] && sql "update \"Customer\" set subscriptions = null where id = '$customer'" >/dev/null
+  if [ -n "$customer" ]; then
+    if [ -n "$saved_subscriptions" ]; then
+      sql "update \"Customer\" set subscriptions = $saved_subscriptions::jsonb where id = '$customer'" >/dev/null
+    else
+      sql "update \"Customer\" set subscriptions = null where id = '$customer'" >/dev/null
+    fi
+  fi
   docker rm -f "$SINK" >/dev/null 2>&1
   rm -rf "$WORK"
 }
 trap finish EXIT
 failures=0
 
-api_key() { grep -m1 '^API_KEY=' "$DEPLOY_DIR/.env" | cut -d= -f2-; }
+# The run takes a case through a reviewer's hands. With automatic decisions on, its test photos,
+# which are no pictures, are sent back to the person before a reviewer sees them, and most of
+# what follows would fail for that reason alone.
+docker exec "$BACKEND" true 2>/dev/null || {
+  echo "ERROR: the backend container $BACKEND is not running." >&2
+  exit 1
+}
+case "$(docker exec "$BACKEND" printenv KYC_AUTOMATIC_DECISIONS | tr 'A-Z' 'a-z' | tr -d '[:space:]')" in
+  off | false | 0 | no | disabled) ;;
+  *)
+    echo "ERROR: $BACKEND decides cases without a reviewer (KYC_AUTOMATIC_DECISIONS is not off)." >&2
+    echo "Start it with KYC_AUTOMATIC_DECISIONS=off for this check; rehearse.sh security does that itself." >&2
+    exit 1
+    ;;
+esac
+
+api_key() { if [ -n "${API_KEY:-}" ]; then echo "$API_KEY"; else grep -m1 '^API_KEY=' "$DEPLOY_DIR/.env" | cut -d= -f2-; fi; }
 field() { sed -n "s/.*\"$1\":\"\([^\"]*\)\".*/\1/p"; }
 # legacy <method> <path> [json]: one of Ballerine's older calls, which write a case directly,
 # sent with the API key. Prints the HTTP status.
@@ -82,7 +115,7 @@ check() { # check <description> <command...>: passes when the command succeeds
   fi
 }
 
-sql() { docker exec "$POSTGRES" psql -U admin -d postgres -At -c "$1"; }
+sql() { docker exec "$POSTGRES" psql -U "$SQL_USER" -d "$SQL_DB" -At -c "$1"; }
 # A live link token for a case, written straight into the database. No call makes one for a
 # case that does not wait for the person, so this stands in for a token that exists anyway.
 planted_token() { # planted_token <case id> <end user id>
@@ -167,7 +200,7 @@ start_sink() {
   docker rm -f "$SINK" >/dev/null 2>&1
   # One line per request: path, signature, message id, body. Paths under /down answer 500.
   docker run -d --name "$SINK" --entrypoint node \
-    --network "$(docker inspect -f '{{range $name, $_ := .NetworkSettings.Networks}}{{$name}}{{end}}' "$BACKEND")" \
+    --network "${SINK_NETWORK:-$(docker inspect -f '{{range $name, $_ := .NetworkSettings.Networks}}{{$name}}{{end}}' "$BACKEND")}" \
     "$(docker inspect -f '{{.Image}}' "$BACKEND")" -e '
       require("http").createServer((request, response) => {
         let body = "";
@@ -186,6 +219,11 @@ start_sink() {
 # subscribe <path>: where the demo's product takes status messages, on the receiver. The older
 # webhooks, which send a whole case, get an address of their own there.
 subscribe() {
+  if [ -z "$subscriptions_saved" ]; then
+    # Kept as an SQL literal (quote_literal), or empty when there were none.
+    saved_subscriptions="$(sql "select coalesce(quote_literal(subscriptions::text), '') from \"Customer\" where id = '$customer'")"
+    subscriptions_saved=1
+  fi
   sql "update \"Customer\" set subscriptions = '[
     {\"type\":\"webhook\",\"url\":\"http://$SINK:9000$1\",\"events\":[\"verification.status_changed\"]},
     {\"type\":\"webhook\",\"url\":\"http://$SINK:9000/whole-case\",\"events\":[\"workflow.state.changed\",\"workflow.completed\",\"workflow.context.changed\"]}
@@ -301,9 +339,16 @@ check "A's case still waits for A" test "$(case_state "$case_a")" = awaiting_cap
 
 echo
 echo "Deciding before the person hands in"
+# With two-factor on, the code goes straight after the password, as the Back Office sends it.
+two_factor_code() {
+  [ -n "${REVIEWER_TOTP_SECRET:-}" ] || return 0
+  SECRET="$REVIEWER_TOTP_SECRET" docker exec -e SECRET "$BACKEND" node -e \
+    'const t = require("./dist/src/auth/two-factor/totp"); process.stdout.write(t.totpCode(t.fromBase32(process.env.SECRET), t.totpStepAt(Date.now())))'
+}
+login_body() { printf '{"email":"%s","password":"%s%s"}' "$REVIEWER_EMAIL" "$REVIEWER_PASSWORD" "$(two_factor_code)"; }
 expect "the reviewer logs in" 200 "$(curl -s -m 30 -c "$WORK/cookies" -o /dev/null -w '%{http_code}' \
-  -X POST "$API/internal/auth/login" -H 'Content-Type: application/json' -d '{"email":"admin@admin.com","password":"admin"}')"
-reviewer="$(sql "select id from \"User\" where email = 'admin@admin.com'")"
+  -X POST "$API/internal/auth/login" -H 'Content-Type: application/json' -d @<(login_body))"
+reviewer="$(sql "select id from \"User\" where email = '$REVIEWER_EMAIL'")"
 expect "takes A's case" 200 "$(review PATCH "/workflows/assign/$case_a" "{\"assigneeId\":\"$reviewer\"}")"
 check "and is answered with the assignment only, not the case" sh -c "grep -q '\"assigneeId\"' '$WORK/body' && ! grep -q '\"context\"' '$WORK/body'"
 expect "and cannot approve a document yet" 409 "$(decide "$case_a" passport~passport approve)"
@@ -380,9 +425,15 @@ expect "make a link for a case" 401 "$(legacy POST /create-token "{\"workflowRun
 expect "start a verification with data of one's choosing" 401 "$(legacy POST /run "{\"workflowId\":\"kyc-link\",\"context\":{\"entity\":{\"type\":\"individual\",\"id\":\"check-a-$stamp\",\"data\":{}},\"documents\":[]}}")"
 expect "read a case" 401 "$(legacy GET "/$case_a")"
 other_case="$(sql "select id from \"WorkflowRuntimeData\" where \"workflowDefinitionId\" <> 'kyc-link' and \"projectId\" = (select \"projectId\" from \"WorkflowRuntimeData\" where id = '$case_a') limit 1")"
-check "the demo data holds a case of another workflow" test -n "$other_case"
-expect "the key is not taken for a case of another workflow either: an event" 401 "$(legacy POST "/$other_case/send-event" '{"name":"approve"}')"
-expect "a link" 401 "$(legacy POST /create-token "{\"workflowRuntimeDataId\":\"$other_case\",\"endUserId\":\"$user_a\",\"expiry\":1}")"
+# Only with the demo data: a real server has verification cases alone. The demo (no API_KEY
+# given) must have one.
+[ -n "${API_KEY:-}" ] || check "the demo data holds a case of another workflow" test -n "$other_case"
+if [ -n "$other_case" ]; then
+  expect "the key is not taken for a case of another workflow either: an event" 401 "$(legacy POST "/$other_case/send-event" '{"name":"approve"}')"
+  expect "a link" 401 "$(legacy POST /create-token "{\"workflowRuntimeDataId\":\"$other_case\",\"endUserId\":\"$user_a\",\"expiry\":1}")"
+else
+  echo "skipped the key on a case of another workflow (no such case here)"
+fi
 expect "a new case" 401 "$(legacy POST /run "{\"workflowId\":\"kyc-manual-review\",\"context\":{\"entity\":{\"type\":\"individual\",\"id\":\"check-o-$stamp\",\"data\":{}},\"documents\":[]}}")"
 check "A's case is still with the reviewers" test "$(case_state "$case_a")" = manual_review
 check "with both documents" test "$(document_count "$case_a")" = 2
@@ -502,8 +553,12 @@ expect "and the page is not told anything about it" 401 "$(status "$token_b" GET
 expect "an unknown token is refused" 401 "$(status 00000000-0000-4000-8000-000000000000 GET /collection-flow/link)"
 expect "so is text that is no token" 401 "$(status "x'--" GET /collection-flow/link)"
 expect "a verification that does not exist is not found" 404 "$(verifications GET /no-such-verification)"
-expect "a case of another workflow is not a verification" 404 "$(verifications GET "/$other_case")"
-expect "and gets no link" 404 "$(verifications POST "/$other_case/link")"
+if [ -n "$other_case" ]; then
+  expect "a case of another workflow is not a verification" 404 "$(verifications GET "/$other_case")"
+  expect "and gets no link" 404 "$(verifications POST "/$other_case/link")"
+else
+  echo "skipped reading a case of another workflow as a verification (no case of another workflow here)"
+fi
 token_b="$token_b2"
 
 echo
@@ -533,17 +588,25 @@ signature="$(printf '%s' "$body" | openssl dgst -sha256 -hmac '' | sed 's/.* //'
 expect "a hook cannot write into a verification, whatever its signature" 403 "$(curl -s -m 30 -o /dev/null -w '%{http_code}' \
   -X POST "$API/external/workflows/$case_b/hook/approve?resultDestination=pluginsOutput.x" \
   -H 'Content-Type: application/json' -H "x-hmac-signature: $signature" -d "$body")"
-expect "and one signed with an empty secret is refused for any other case" 401 "$(curl -s -m 30 -o /dev/null -w '%{http_code}' \
-  -X POST "$API/external/workflows/$other_case/hook/approve?resultDestination=pluginsOutput.x" \
-  -H 'Content-Type: application/json' -H "x-hmac-signature: $signature" -d "$body")"
+if [ -n "$other_case" ]; then
+  expect "and one signed with an empty secret is refused for any other case" 401 "$(curl -s -m 30 -o /dev/null -w '%{http_code}' \
+    -X POST "$API/external/workflows/$other_case/hook/approve?resultDestination=pluginsOutput.x" \
+    -H 'Content-Type: application/json' -H "x-hmac-signature: $signature" -d "$body")"
+else
+  echo "skipped a hook on a case of another workflow (no such case here)"
+fi
 check "B's case is untouched" test "$(case_state "$case_b")" = awaiting_capture
 
 echo
 echo "A reviewer cannot redirect a case's webhooks"
-session PATCH "/external/workflows/$other_case" '{"config":{"subscriptions":[{"type":"webhook","url":"https://example.com/elsewhere","events":["workflow.completed"]}]}}' >/dev/null
-check "a change of a case's configuration sent with an update is not stored" test "$(sql "select count(*) from \"WorkflowRuntimeData\" where id = '$other_case' and config::text like '%example.com/elsewhere%'")" = 0
-review PATCH "/workflows/$other_case" '{"config":{"subscriptions":[{"type":"webhook","url":"https://example.com/elsewhere","events":["workflow.completed"]}]}}' >/dev/null
-check "nor through the reviewers' route" test "$(sql "select count(*) from \"WorkflowRuntimeData\" where id = '$other_case' and config::text like '%example.com/elsewhere%'")" = 0
+if [ -n "$other_case" ]; then
+  session PATCH "/external/workflows/$other_case" '{"config":{"subscriptions":[{"type":"webhook","url":"https://example.com/elsewhere","events":["workflow.completed"]}]}}' >/dev/null
+  check "a change of a case's configuration sent with an update is not stored" test "$(sql "select count(*) from \"WorkflowRuntimeData\" where id = '$other_case' and config::text like '%example.com/elsewhere%'")" = 0
+  review PATCH "/workflows/$other_case" '{"config":{"subscriptions":[{"type":"webhook","url":"https://example.com/elsewhere","events":["workflow.completed"]}]}}' >/dev/null
+  check "nor through the reviewers' route" test "$(sql "select count(*) from \"WorkflowRuntimeData\" where id = '$other_case' and config::text like '%example.com/elsewhere%'")" = 0
+else
+  echo "skipped redirecting a case's webhooks (no case of another workflow here)"
+fi
 
 echo
 echo "Who looked at a verification"
@@ -558,9 +621,18 @@ check "that is in the log too, with the file" test "$(audit "$case_a" verificati
 expect "and the person" 200 "$(review GET "/end-users/$user_a" '')"
 check "and that" test "$(audit "$case_a" verification.person_viewed '')" = 1
 # Some demo cases of other workflows cannot be shown at all; only the log matters here.
-review GET "/workflows/$other_case" '' >/dev/null
-check "opening a case of another workflow leaves no entry" test "$(sql "select count(*) from \"VerificationAuditEvent\" where \"verificationId\" = '$other_case'")" = 0
-check "the log holds no names or ids of the product's" sh -c "! docker exec $POSTGRES psql -U admin -d postgres -At -c 'select row_to_json(e)::text from \"VerificationAuditEvent\" e' | grep -q 'check-'"
+if [ -n "$other_case" ]; then
+  review GET "/workflows/$other_case" '' >/dev/null
+  check "opening a case of another workflow leaves no entry" test "$(sql "select count(*) from \"VerificationAuditEvent\" where \"verificationId\" = '$other_case'")" = 0
+else
+  echo "skipped the audit log for a case of another workflow (no case of another workflow here)"
+fi
+# Read first, so a failed query fails the check instead of passing it.
+if audit_rows="$(sql 'select row_to_json(e)::text from "VerificationAuditEvent" e')"; then
+  check "the log holds no names or ids of the product's" sh -c '! printf "%s" "$1" | grep -q check-' - "$audit_rows"
+else
+  check "the audit log can be read" false
+fi
 
 echo
 echo "General-purpose routes do not reach a verification"
@@ -586,20 +658,32 @@ before="$(audit "$case_a" verification.person_viewed '')"
 expect "a reviewer reads people by their ids" 200 "$(session POST /external/end-users/by-ids "{\"ids\":[\"$user_a\"]}")"
 check "that is in the audit log, with the person" test "$(audit "$case_a" verification.person_viewed "and detail->>'endUserId' = '$user_a'")" = $((before + 1))
 expect "a reviewer cannot create a filter, which could probe the cases' data" 401 "$(session POST /external/filters '{"name":"probe","entity":"individuals","query":{"where":{}}}')"
-expect "a case cannot be linked to a person who does not exist in its project" 400 "$(session POST /case-management "{\"workflowId\":\"kyc-manual-review\",\"context\":{\"entity\":{\"type\":\"individual\",\"ballerineEntityId\":\"no-such-person-$stamp\",\"data\":{}},\"documents\":[]}}")"
-expect "a case of another workflow is opened for A" 200 "$(session POST /case-management "{\"workflowId\":\"kyc-manual-review\",\"context\":{\"entity\":{\"type\":\"individual\",\"ballerineEntityId\":\"$user_a\",\"data\":{}},\"documents\":[]}}")"
-via_case="$(sql "select id from \"WorkflowRuntimeData\" where \"endUserId\" = '$user_a' and \"workflowDefinitionId\" <> 'kyc-link' order by \"createdAt\" desc limit 1")"
-review GET "/workflows/$via_case" '' >/dev/null
-check "opening it records A's record as seen through it" test "$(audit "$case_a" verification.person_viewed "and detail->>'viaCaseId' = '$via_case'")" -ge 1
-# Not part of what is deleted below: a case of another workflow keeps the person's record.
-sql "delete from \"WorkflowRuntimeData\" where id = '$via_case'" >/dev/null
+# Only where the demo's other workflows exist; a real server has the verification workflow alone.
+if [ "$(sql "select count(*) from \"WorkflowDefinition\" where id = 'kyc-manual-review'")" = 1 ]; then
+  expect "a case cannot be linked to a person who does not exist in its project" 400 "$(session POST /case-management "{\"workflowId\":\"kyc-manual-review\",\"context\":{\"entity\":{\"type\":\"individual\",\"ballerineEntityId\":\"no-such-person-$stamp\",\"data\":{}},\"documents\":[]}}")"
+  expect "a case of another workflow is opened for A" 200 "$(session POST /case-management "{\"workflowId\":\"kyc-manual-review\",\"context\":{\"entity\":{\"type\":\"individual\",\"ballerineEntityId\":\"$user_a\",\"data\":{}},\"documents\":[]}}")"
+  via_case="$(sql "select id from \"WorkflowRuntimeData\" where \"endUserId\" = '$user_a' and \"workflowDefinitionId\" <> 'kyc-link' order by \"createdAt\" desc limit 1")"
+  review GET "/workflows/$via_case" '' >/dev/null
+  check "opening it records A's record as seen through it" test "$(audit "$case_a" verification.person_viewed "and detail->>'viaCaseId' = '$via_case'")" -ge 1
+  # Not part of what is deleted below: a case of another workflow keeps the person's record.
+  sql "delete from \"WorkflowRuntimeData\" where id = '$via_case'" >/dev/null
+else
+  echo "skipped a case of another workflow (no kyc-manual-review workflow here)"
+fi
 expect "a reviewer cannot name another project to read A's case" 401 "$(review GET "/workflows/$case_a?projectIds[]=some-other-project" '')"
 expect "but may name their own" 200 "$(review GET "/workflows/$case_a?projectIds[]=$project_a" '')"
 
 echo
 echo "Deleting"
 stored_paths() { sql "select f.\"fileNameOnDisk\" from \"File\" f join \"DocumentFile\" df on df.\"fileId\" = f.id join \"Document\" d on d.id = df.\"documentId\" where d.\"workflowRuntimeDataId\" = '$1'"; }
-on_disk() { docker exec -w "$STORED_FILES_ROOT" "$BACKEND" sh -c 'for f in "$@"; do test -e "$f" && echo "$f"; done; true' sh $1; }
+on_disk() {
+  if [ -n "$STORED_FILES_DIR" ]; then
+    for f in $1; do test -e "$STORED_FILES_DIR/${f#s3://*/}" && echo "$f"; done
+    true
+  else
+    docker exec -w "$STORED_FILES_ROOT" "$BACKEND" sh -c 'for f in "$@"; do test -e "$f" && echo "$f"; done; true' sh $1
+  fi
+}
 paths_a="$(stored_paths "$case_a" | tr '\n' ' ')"
 check "A's photos are stored" test -n "$(on_disk "$paths_a")"
 check "each photo is stored once: no copy is kept under the person's id" test "$(sql "select count(*) from \"File\" where \"userId\" = '$user_a'")" = 0

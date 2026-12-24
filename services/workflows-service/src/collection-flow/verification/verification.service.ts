@@ -176,8 +176,15 @@ export class VerificationService {
           });
         }
 
-        if (returnUrl !== undefined) {
-          await this.updateCase(lockedCase, { returnUrl }, projectId, transaction);
+        // The name is compared with the one on the document once the person hands in, so the
+        // case holds what the product says now, not what it said when the case was created.
+        const name = {
+          ...(input.firstName !== undefined && { firstName: input.firstName }),
+          ...(input.lastName !== undefined && { lastName: input.lastName }),
+        };
+
+        if (returnUrl !== undefined || Object.keys(name).length > 0) {
+          await this.updateCase(lockedCase, { returnUrl, name }, projectId, transaction);
         }
 
         return {
@@ -566,12 +573,23 @@ export class VerificationService {
 
   private async updateCase(
     verification: { id: string; context: unknown },
-    { returnUrl, tags }: { returnUrl?: string; tags?: string[] },
+    {
+      returnUrl,
+      name = {},
+      tags,
+    }: { returnUrl?: string; name?: { firstName?: string; lastName?: string }; tags?: string[] },
     projectId: TProjectId,
     transaction: PrismaTransaction,
   ) {
     const context = isRecord(verification.context) ? verification.context : {};
     const metadata = isRecord(context.metadata) ? context.metadata : {};
+    const entity = isRecord(context.entity) ? context.entity : {};
+    const changes = {
+      ...(returnUrl !== undefined && { metadata: { ...metadata, returnUrl } }),
+      ...(Object.keys(name).length > 0 && {
+        entity: { ...entity, data: { ...(isRecord(entity.data) ? entity.data : {}), ...name } },
+      }),
+    };
     const customer = await this.customerService.getByProjectId(projectId);
 
     await this.workflowRuntimeDataRepository.updateStateById(
@@ -579,8 +597,8 @@ export class VerificationService {
       verification.id,
       {
         data: {
-          ...(returnUrl !== undefined && {
-            context: { ...context, metadata: { ...metadata, returnUrl } } as InputJsonValue,
+          ...(Object.keys(changes).length > 0 && {
+            context: { ...context, ...changes } as InputJsonValue,
           }),
           ...(tags && { tags }),
           projectId,

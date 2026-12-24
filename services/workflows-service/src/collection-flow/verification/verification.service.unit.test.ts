@@ -168,6 +168,44 @@ describe('VerificationService', () => {
       });
     });
 
+    it('keeps the name in an open verification as the product gives it now', async () => {
+      const context = setup();
+
+      context.transaction.workflowRuntimeData.findFirst.mockResolvedValue({ id: CASE_ID });
+      context.workflowRuntimeDataRepository.findByIdAndLock.mockResolvedValue(
+        lockedCase('awaiting_capture', {
+          entity: { id: 'user-1', data: { firstName: 'Ana', lastName: 'Erikson', email: 'a@b.c' } },
+          documents: [],
+        }),
+      );
+
+      await context.service.create({ userId: 'user-1', lastName: 'Eriksson' }, PROJECT_ID);
+
+      const [, , update] = context.workflowRuntimeDataRepository.updateStateById.mock.calls[0];
+
+      // The corrected part changes; what was not sent again stays.
+      expect(update.data.context).toEqual({
+        entity: {
+          id: 'user-1',
+          data: { firstName: 'Ana', lastName: 'Eriksson', email: 'a@b.c' },
+        },
+        documents: [],
+      });
+    });
+
+    it('leaves an open verification as it is when nothing about it is sent', async () => {
+      const context = setup();
+
+      context.transaction.workflowRuntimeData.findFirst.mockResolvedValue({ id: CASE_ID });
+      context.workflowRuntimeDataRepository.findByIdAndLock.mockResolvedValue(
+        lockedCase('awaiting_capture'),
+      );
+
+      await context.service.create({ userId: 'user-1' }, PROJECT_ID);
+
+      expect(context.workflowRuntimeDataRepository.updateStateById).not.toHaveBeenCalled();
+    });
+
     it('refuses while the person has a verification that waits for a decision', async () => {
       const context = setup();
 

@@ -587,11 +587,12 @@ model VerificationAuditEvent {
   projectId      String
   /// The verification's id, as the product and the status messages know it.
   verificationId String
-  /// verification.viewed, verification.photo_viewed, verification.person_viewed or verification.deleted.
+  /// verification.viewed, verification.photo_viewed, verification.person_viewed, verification.deleted,
+  /// verification.details_read or verification.decided_automatically.
   action         String
   /// reviewer, product (its API key) or system (the service itself, such as the retention rule).
   actorType      String
-  /// The reviewer's user id; empty for the product and the system.
+  /// The reviewer's user id, or the id of the API key the product used; empty for the system.
   actorId        String?
   /// Ids that say what exactly, such as the file that was opened, or why it was deleted.
   detail         Json?

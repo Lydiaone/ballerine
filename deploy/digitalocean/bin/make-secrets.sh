@@ -93,6 +93,13 @@ MAIL_ADAPTER=log
 # Shared with the verification service (same value in verification.env).
 VERIFICATION_SERVICE_TOKEN=$verification_token
 
+# Decisions without a reviewer. With decisions on, the service rejects what new photos cannot
+# change, asks for new photos when a photo may be at fault, and leaves the rest to a reviewer.
+# Approval "on" also approves clean cases; keep it off until there is a liveness check and the
+# face thresholds are measured.
+KYC_AUTOMATIC_DECISIONS=on
+KYC_AUTOMATIC_APPROVAL=off
+
 # Where the page may send people after they hand in (your apps' addresses), comma-separated.
 KYC_RETURN_URL_ALLOWLIST=CHANGE_ME
 # Your privacy notice, linked from the consent step.

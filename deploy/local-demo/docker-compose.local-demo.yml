@@ -37,6 +37,12 @@ services:
       # Document reading and face matching, run after a person hands in (demo token, see below).
       VERIFICATION_SERVICE_URL: http://verification-service:8000
       VERIFICATION_SERVICE_TOKEN: local-demo-token
+      # What the checks find decides the case where it can: rejected, or sent back for new
+      # photos. security-check.sh walks a case through a reviewer and needs this off: start the
+      # demo with KYC_AUTOMATIC_DECISIONS=off for it.
+      KYC_AUTOMATIC_DECISIONS: ${KYC_AUTOMATIC_DECISIONS:-on}
+      # Approving without a reviewer stays off: nothing here tells a live person from a photo.
+      KYC_AUTOMATIC_APPROVAL: "off"
       # Status messages may go to a receiver on this machine, over plain http (demo only).
       KYC_WEBHOOK_ALLOW_LOCAL: "true"
       # Photos stay on this machine, in the container, unencrypted (demo only).

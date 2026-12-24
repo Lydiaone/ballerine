@@ -41,7 +41,7 @@ export interface IRetake {
 }
 
 /** A reviewer's words as one short line: they are passed on to the product and the person. */
-const toReason = (value: unknown) => {
+export const toReason = (value: unknown) => {
   if (typeof value !== 'string') return null;
 
   const reason = value

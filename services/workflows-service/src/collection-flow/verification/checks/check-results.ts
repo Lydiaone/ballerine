@@ -83,6 +83,15 @@ const FLAG_TEXT: Record<TCheckFlag, string> = {
 
 const NO_FINDINGS_TEXT = 'Nothing found';
 
+/**
+ * Stored flags with what each means, for a reader outside the back office. A code this version
+ * does not know is left out.
+ */
+export const toFindings = (flags: unknown) =>
+  (Array.isArray(flags) ? flags : [])
+    .filter((flag): flag is TCheckFlag => (Object.values(CheckFlag) as unknown[]).includes(flag))
+    .map(flag => ({ code: flag, description: FLAG_TEXT[flag] }));
+
 /** The flags of a document as one line a reviewer reads in the back office. */
 export const describeFlags = (flags: readonly TCheckFlag[]) =>
   flags.length ? flags.map(flag => FLAG_TEXT[flag]).join('; ') : NO_FINDINGS_TEXT;

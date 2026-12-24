@@ -10,7 +10,7 @@ export const AWAITING_CAPTURE_STATE = 'awaiting_capture';
 /** Sent when the person has uploaded everything and hands the verification in. */
 export const SUBMIT_EVENT = 'SUBMIT';
 
-/** Where a case waits while its photos are read and compared, before a reviewer sees it. */
+/** Where a case waits while its photos are read and compared, before anything is decided. */
 export const AUTOMATIC_CHECKS_STATE = 'automatic_checks';
 
 /** Sent when the automatic checks are finished, whatever they found. */
@@ -27,7 +27,7 @@ export const VerificationStatus = {
   PENDING: 'pending',
   /** Handed in and waiting for a decision. */
   SUBMITTED: 'submitted',
-  /** A reviewer asked for new photos; the person needs a new link. */
+  /** A reviewer or the automatic checks asked for new photos; the person needs a new link. */
   RESUBMISSION_REQUESTED: 'resubmission_requested',
   APPROVED: 'approved',
   REJECTED: 'rejected',

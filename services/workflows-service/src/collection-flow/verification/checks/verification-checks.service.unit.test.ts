@@ -124,6 +124,7 @@ describe('VerificationChecksService', () => {
     };
     const logger = { log: jest.fn(), error: jest.fn(), warn: jest.fn() };
     const cls = { run: jest.fn((_options: unknown, callback: () => unknown) => callback()) };
+    const auditService = { record: jest.fn().mockResolvedValue(undefined) };
     const service = new VerificationChecksService(
       prismaService as never,
       workflowService as never,
@@ -132,6 +133,7 @@ describe('VerificationChecksService', () => {
       client as never,
       logger as never,
       cls as never,
+      auditService as never,
     );
 
     /** What was written into the case, and the events that were sent to it. */
@@ -161,6 +163,7 @@ describe('VerificationChecksService', () => {
       client,
       logger,
       cls,
+      auditService,
       sent,
     };
   };
@@ -339,6 +342,507 @@ describe('VerificationChecksService', () => {
       'face-does-not-match',
       'face-thresholds-not-calibrated',
     ]);
+  });
+
+  describe('the decision', () => {
+    const ENVIRONMENT = ['KYC_AUTOMATIC_DECISIONS', 'KYC_AUTOMATIC_APPROVAL'] as const;
+    const before = ENVIRONMENT.map(name => process.env[name]);
+
+    beforeEach(() => ENVIRONMENT.forEach(name => delete process.env[name]));
+
+    afterAll(() =>
+      ENVIRONMENT.forEach((name, index) => {
+        if (before[index] === undefined) delete process.env[name];
+        else process.env[name] = before[index];
+      }),
+    );
+
+    const noMatch = { ...face, decision: 'no-match' as const, similarity: 0.1 };
+    const expired: IDocumentReading = {
+      ...reading,
+      checks: [
+        { name: 'mrz-check-digits', result: 'pass', detail: null },
+        { name: 'not-expired', result: 'fail', detail: null },
+      ],
+    };
+    // The zone's name is also printed on the document: the sign that it was read right.
+    const namePrinted: IDocumentReading = {
+      ...reading,
+      checks: [
+        ...reading.checks,
+        { name: 'name-printed-on-document', result: 'pass', detail: null },
+      ],
+    };
+    /** What a case holds of its last checks when it comes back from a request for new photos. */
+    const earlier = (outcome: string, retakes: number, reasons: string[] = []) => ({
+      identityChecks: {
+        checkedAt: '2026-12-20T10:00:00.000Z',
+        automaticDecision: { outcome, reasons, decidedAt: '2026-12-20T10:00:00.000Z', retakes },
+        documents: [],
+      },
+    });
+    const decided = (context: { sent: () => { context: Record<string, any> } }) => {
+      const { context: stored } = context.sent();
+
+      return {
+        documents: stored.documents.map((document: TContext) => document.decision),
+        automatic: stored.pluginsOutput.identityChecks.automaticDecision,
+      };
+    };
+
+    it('leaves a case without findings to a reviewer while approval is off', async () => {
+      const context = await setup();
+
+      await context.service.run(CASE_ID, PROJECT_ID);
+
+      expect(decided(context)).toEqual({
+        documents: [undefined],
+        automatic: { outcome: 'review', reasons: [], decidedAt: expect.any(String), retakes: 0 },
+      });
+      expect(context.sent().names).toEqual(['DEEP_MERGE_CONTEXT', 'CHECKS_DONE']);
+    });
+
+    it('approves a case without findings when approval is switched on', async () => {
+      process.env.KYC_AUTOMATIC_APPROVAL = 'on';
+
+      const context = await setup();
+
+      await context.service.run(CASE_ID, PROJECT_ID);
+
+      expect(decided(context)).toMatchObject({
+        documents: [{ status: 'approved', comment: 'Decided automatically' }],
+        automatic: { outcome: 'approve', reasons: [], retakes: 0 },
+      });
+    });
+
+    it('rejects an expired document, with the finding as the reason', async () => {
+      const context = await setup();
+
+      context.client.readDocument.mockResolvedValue(expired);
+      await context.service.run(CASE_ID, PROJECT_ID);
+
+      expect(decided(context)).toMatchObject({
+        documents: [{ status: 'rejected', rejectionReason: 'The document has expired' }],
+        automatic: { outcome: 'reject', reasons: ['document-expired'], retakes: 0 },
+      });
+    });
+
+    it('asks for new photos when the face does not match, and counts that it did', async () => {
+      const context = await setup();
+
+      context.client.matchFaces.mockResolvedValue(noMatch);
+      await context.service.run(CASE_ID, PROJECT_ID);
+
+      expect(decided(context)).toMatchObject({
+        documents: [{ status: 'revision', revisionReason: expect.stringContaining('selfie') }],
+        automatic: { outcome: 'retake', reasons: ['face-does-not-match'], retakes: 1 },
+      });
+    });
+
+    it('rejects a face that still does not match after the person was asked twice', async () => {
+      const context = await setup({
+        context: {
+          documents: documents(),
+          pluginsOutput: earlier('retake', 2, ['face-does-not-match']),
+        },
+      });
+
+      context.client.matchFaces.mockResolvedValue(noMatch);
+      await context.service.run(CASE_ID, PROJECT_ID);
+
+      expect(decided(context)).toMatchObject({
+        documents: [{ status: 'rejected' }],
+        automatic: { outcome: 'reject', reasons: ['face-does-not-match'], retakes: 2 },
+      });
+    });
+
+    it('does not reject a face that does not match for the first time after two requests about the document', async () => {
+      const context = await setup({
+        context: {
+          documents: documents(),
+          pluginsOutput: earlier('retake', 2, ['document-not-machine-readable']),
+        },
+      });
+
+      context.client.matchFaces.mockResolvedValue(noMatch);
+      await context.service.run(CASE_ID, PROJECT_ID);
+
+      expect(decided(context)).toMatchObject({
+        documents: [undefined],
+        automatic: { outcome: 'review', reasons: ['face-does-not-match'], retakes: 2 },
+      });
+    });
+
+    it('rejects a document in another name than the product gave', async () => {
+      const context = await setup({
+        context: {
+          documents: documents(),
+          entity: { data: { firstName: 'Deniz', lastName: 'Öztürk' } },
+        },
+      });
+
+      context.client.readDocument.mockResolvedValue(namePrinted);
+      await context.service.run(CASE_ID, PROJECT_ID);
+
+      const { context: stored } = context.sent();
+
+      expect(stored.pluginsOutput.identityChecks.documents[0].flags).toEqual([
+        'name-differs-from-the-one-given',
+      ]);
+      expect(stored.documents[0].properties.automaticChecks).toBe(
+        'The name on the document is not the name the product gave for this person',
+      );
+      expect(decided(context)).toMatchObject({
+        documents: [{ status: 'rejected' }],
+        automatic: { outcome: 'reject', reasons: ['name-differs-from-the-one-given'] },
+      });
+    });
+
+    it('accepts the name the product gave, written its own way', async () => {
+      process.env.KYC_AUTOMATIC_APPROVAL = 'on';
+
+      const context = await setup({
+        context: {
+          documents: documents(),
+          entity: { data: { firstName: 'anna', lastName: 'Eriksson' } },
+        },
+      });
+
+      await context.service.run(CASE_ID, PROJECT_ID);
+
+      expect(decided(context).automatic).toMatchObject({ outcome: 'approve', reasons: [] });
+    });
+
+    it('does not hold a name against a person that was not read from a valid zone', async () => {
+      const context = await setup({
+        context: {
+          documents: documents(),
+          entity: { data: { firstName: 'Deniz', lastName: 'Ozturk' } },
+        },
+      });
+
+      context.client.readDocument.mockResolvedValue({
+        ...reading,
+        checks: [{ name: 'mrz-check-digits', result: 'fail', detail: null }],
+        mrz: { found: true, valid: false },
+      });
+      await context.service.run(CASE_ID, PROJECT_ID);
+
+      expect(decided(context).automatic).toMatchObject({
+        outcome: 'retake',
+        reasons: ['mrz-check-digits-failed'],
+      });
+    });
+
+    it('decides nothing when switched off', async () => {
+      process.env.KYC_AUTOMATIC_DECISIONS = 'off';
+      process.env.KYC_AUTOMATIC_APPROVAL = 'on';
+
+      const context = await setup();
+
+      context.client.readDocument.mockResolvedValue(expired);
+      await context.service.run(CASE_ID, PROJECT_ID);
+
+      expect(decided(context)).toMatchObject({
+        documents: [undefined],
+        automatic: { outcome: 'review', reasons: [] },
+      });
+    });
+
+    it('holds a name that is only partly on the document against nobody', async () => {
+      const context = await setup({
+        context: {
+          documents: documents(),
+          entity: { data: { firstName: 'Anna', lastName: 'Smith' } },
+        },
+      });
+
+      await context.service.run(CASE_ID, PROJECT_ID);
+
+      expect(context.sent().context.documents[0].properties.automaticChecks).toBe(
+        'The name on the document is not quite the name the product gave for this person',
+      );
+      expect(decided(context)).toMatchObject({
+        documents: [undefined],
+        automatic: { outcome: 'review', reasons: ['name-may-differ-from-the-one-given'] },
+      });
+    });
+
+    it('does not reject for a name that is not also printed on the document', async () => {
+      const context = await setup({
+        context: {
+          documents: documents(),
+          entity: { data: { firstName: 'Deniz', lastName: 'Ozturk' } },
+        },
+      });
+
+      context.client.readDocument.mockResolvedValue({
+        ...reading,
+        checks: [...reading.checks, { name: 'name-printed-on-document', result: 'fail' }],
+      });
+      await context.service.run(CASE_ID, PROJECT_ID);
+
+      expect(context.sent().context.pluginsOutput.identityChecks.documents[0].flags).toEqual([
+        'name-not-found-in-printed-text',
+        'name-may-differ-from-the-one-given',
+      ]);
+      expect(decided(context).automatic).toMatchObject({
+        outcome: 'retake',
+        reasons: ['name-not-found-in-printed-text'],
+      });
+    });
+
+    it.each(['unknown', undefined])(
+      'does not reject for a name when it could not be told whether it is printed (%s)',
+      async result => {
+        const context = await setup({
+          context: {
+            documents: documents(),
+            entity: { data: { firstName: 'Deniz', lastName: 'Ozturk' } },
+          },
+        });
+
+        context.client.readDocument.mockResolvedValue({
+          ...reading,
+          checks: [
+            ...reading.checks,
+            ...(result ? [{ name: 'name-printed-on-document', result }] : []),
+          ],
+        });
+        await context.service.run(CASE_ID, PROJECT_ID);
+
+        expect(decided(context)).toMatchObject({
+          documents: [undefined],
+          automatic: { outcome: 'review', reasons: ['name-may-differ-from-the-one-given'] },
+        });
+      },
+    );
+
+    it('does not approve a person whose name it could not compare', async () => {
+      process.env.KYC_AUTOMATIC_APPROVAL = 'on';
+
+      const context = await setup({
+        context: { documents: documents(), entity: { data: { lastName: 'Иванова' } } },
+      });
+
+      context.client.readDocument.mockResolvedValue(namePrinted);
+      await context.service.run(CASE_ID, PROJECT_ID);
+
+      expect(decided(context)).toMatchObject({
+        documents: [undefined],
+        automatic: { outcome: 'review', reasons: ['name-may-differ-from-the-one-given'] },
+      });
+    });
+
+    it('decides nothing for a case a reviewer sent back for new photos of everything', async () => {
+      process.env.KYC_AUTOMATIC_APPROVAL = 'on';
+
+      // The reviewer left no decision on the new documents; that the case was left to them the
+      // last time is what says it is theirs.
+      const context = await setup({
+        context: { documents: documents(), pluginsOutput: earlier('review', 0) },
+      });
+
+      await context.service.run(CASE_ID, PROJECT_ID);
+
+      expect(decided(context)).toMatchObject({
+        documents: [undefined],
+        automatic: { outcome: 'review', reasons: [] },
+      });
+    });
+
+    it('nor for a case whose checks ran before there were decisions', async () => {
+      const context = await setup({
+        context: {
+          documents: documents(),
+          pluginsOutput: {
+            identityChecks: { checkedAt: '2026-12-20T10:00:00.000Z', documents: [] },
+          },
+        },
+      });
+
+      context.client.matchFaces.mockResolvedValue(noMatch);
+      await context.service.run(CASE_ID, PROJECT_ID);
+
+      expect(decided(context)).toMatchObject({
+        documents: [undefined],
+        automatic: { outcome: 'review', reasons: [] },
+      });
+    });
+
+    it('still decides a case that comes back from its own request for new photos', async () => {
+      process.env.KYC_AUTOMATIC_APPROVAL = 'on';
+
+      const context = await setup({
+        context: { documents: documents(), pluginsOutput: earlier('retake', 1) },
+      });
+
+      await context.service.run(CASE_ID, PROJECT_ID);
+
+      expect(decided(context)).toMatchObject({
+        documents: [{ status: 'approved' }],
+        automatic: { outcome: 'approve', retakes: 1 },
+      });
+    });
+
+    it('is not sure about the name of a person whose document gave none', async () => {
+      const context = await setup({
+        context: {
+          documents: documents(),
+          entity: { data: { firstName: 'Deniz', lastName: 'Ozturk' } },
+        },
+      });
+
+      context.client.readDocument.mockResolvedValue({
+        ...reading,
+        identity: { ...reading.identity, surname: null, givenNames: null },
+      });
+      await context.service.run(CASE_ID, PROJECT_ID);
+
+      expect(context.sent().context.pluginsOutput.identityChecks.documents[0].flags).toEqual([
+        'name-may-differ-from-the-one-given',
+      ]);
+      expect(decided(context).automatic.outcome).toBe('review');
+    });
+
+    it('leaves a case to a reviewer when the checks could not run', async () => {
+      const context = await setup();
+
+      context.client.isConfigured.mockReturnValue(false);
+      await context.service.run(CASE_ID, PROJECT_ID);
+
+      expect(decided(context)).toMatchObject({
+        documents: [undefined],
+        automatic: { outcome: 'review', reasons: ['automatic-checks-not-run'] },
+      });
+    });
+
+    it('decides nothing for a case in which a reviewer already decided a document', async () => {
+      process.env.KYC_AUTOMATIC_APPROVAL = 'on';
+
+      // The reviewer approved the passport and asked for a new ID card. The person sent one, and
+      // a new selfie, which the passport's portrait is compared with again.
+      const context = await setup({
+        context: {
+          documents: [
+            {
+              id: 'passport~passport',
+              decision: { status: 'approved', comment: 'Looks fine' },
+              properties: { lastName: 'ERIKSSON' },
+              pages: [page('front', 'file-passport')],
+            },
+            { id: 'id_card~id_card', properties: {}, pages: [page('front', 'file-card')] },
+            { id: 'selfie~selfie', properties: {}, pages: [page('selfie', 'file-selfie-2')] },
+          ],
+          entity: { data: { firstName: 'Anna', lastName: 'Eriksson' } },
+          pluginsOutput: {
+            identityChecks: {
+              documents: [
+                {
+                  documentId: 'passport~passport',
+                  flags: [],
+                  photos: { front: 'file-passport', selfie: 'file-selfie-1' },
+                  reading: {
+                    source: 'mrz',
+                    mrzFound: true,
+                    mrzValid: true,
+                    checks: [],
+                    leftOut: [],
+                  },
+                },
+              ],
+            },
+          },
+        },
+      });
+
+      // The new ID card matches the new selfie; the approved passport does not.
+      context.client.matchFaces.mockImplementation(async (_selfie: unknown, front: any) =>
+        front.content.toString() === 'photo file-passport'
+          ? { ...face, decision: 'no-match', similarity: 0.05 }
+          : face,
+      );
+      await context.service.run(CASE_ID, PROJECT_ID);
+
+      const { context: stored } = context.sent();
+      const flags = stored.pluginsOutput.identityChecks.documents.map(
+        (entry: { documentId: string; flags: string[] }) => [entry.documentId, entry.flags],
+      );
+
+      // The passport was compared again, and its name, which was not read again, was not.
+      expect(flags).toEqual([
+        ['passport~passport', ['face-does-not-match']],
+        ['id_card~id_card', []],
+      ]);
+      expect(decided(context)).toMatchObject({
+        documents: [{ status: 'approved', comment: 'Looks fine' }, undefined, undefined],
+        automatic: { outcome: 'review', reasons: [], retakes: 0 },
+      });
+    });
+
+    it('counts each request for new photos, and lets the last finding stand', async () => {
+      // Each hand-in finds in the case what the round before stored there.
+      const handIn = async (stored?: TContext) => {
+        const context = await setup({
+          context: { documents: documents(), ...(stored && { pluginsOutput: stored }) },
+        });
+
+        context.client.matchFaces.mockResolvedValue(noMatch);
+        await context.service.run(CASE_ID, PROJECT_ID);
+
+        return context.sent().context.pluginsOutput as TContext;
+      };
+      const outcome = (stored: TContext) => {
+        const { outcome, retakes } = (stored.identityChecks as any).automaticDecision;
+
+        return [outcome, retakes];
+      };
+
+      const first = await handIn();
+      const second = await handIn(first);
+      const third = await handIn(second);
+
+      expect([first, second, third].map(outcome)).toEqual([
+        ['retake', 1],
+        ['retake', 2],
+        ['reject', 2],
+      ]);
+    });
+
+    it('records what it decided and why, as the service, before the case moves on', async () => {
+      const context = await setup();
+      const order: string[] = [];
+
+      context.auditService.record.mockImplementation(async () => void order.push('audit'));
+      context.workflowService.event.mockImplementation(
+        async ({ name }: { name: string }) => void order.push(name),
+      );
+      context.client.readDocument.mockResolvedValue(expired);
+      await context.service.run(CASE_ID, PROJECT_ID);
+
+      expect(context.auditService.record).toHaveBeenCalledWith(
+        [
+          {
+            projectId: PROJECT_ID,
+            verificationId: CASE_ID,
+            action: 'verification.decided_automatically',
+            actor: { type: 'system' },
+            detail: { outcome: 'reject', reasons: 'document-expired' },
+          },
+        ],
+        context.transaction,
+      );
+      expect(order).toEqual(['DEEP_MERGE_CONTEXT', 'audit', 'CHECKS_DONE']);
+    });
+
+    it('does not move a case on whose decision could not be recorded', async () => {
+      const context = await setup();
+
+      context.auditService.record.mockRejectedValue(new Error('no database'));
+      await context.service.run(CASE_ID, PROJECT_ID);
+
+      expect(context.sent().names).not.toContain('CHECKS_DONE');
+    });
   });
 
   it('does not compare a selfie with itself when it was also sent as the document', async () => {

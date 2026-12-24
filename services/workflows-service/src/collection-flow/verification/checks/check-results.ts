@@ -90,6 +90,14 @@ export const describeFlags = (flags: readonly TCheckFlag[]) =>
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
+/** Where a case keeps the results of its checks, under `pluginsOutput` in its context. */
+export const IDENTITY_CHECKS_OUTPUT = 'identityChecks';
+
+export const getIdentityChecks = (context: unknown) =>
+  isRecord(context) && isRecord(context.pluginsOutput)
+    ? context.pluginsOutput[IDENTITY_CHECKS_OUTPUT]
+    : undefined;
+
 // What is read from a document is text its holder chose: a barcode can say anything. It is
 // shown to reviewers, so only values that look like what they claim to be are kept. A value
 // such as "javascript:..." would otherwise appear in the back office as a link.
@@ -327,7 +335,25 @@ const getPages = (document: Record<string, unknown>) =>
       side: isRecord(page.metadata) ? page.metadata.side : undefined,
     }));
 
-const hasFinalDecision = (document: Record<string, unknown>) =>
+/**
+ * The photos of a document that are checked: one of its front and one of its back. Further
+ * pages, which the verification page does not send, are not looked at.
+ */
+export const getSides = (document: Record<string, unknown>) => {
+  const pages = getPages(document).filter(page => page.side !== SELFIE_SIDE);
+
+  return {
+    front: pages.find(page => page.side !== BACK_SIDE)?.fileId,
+    back: pages.find(page => page.side === BACK_SIDE)?.fileId,
+  };
+};
+
+/** The selfie of a case, whichever of its documents holds it. */
+export const getSelfie = (documents: Array<Record<string, unknown>>) =>
+  documents.flatMap(getPages).find(page => page.side === SELFIE_SIDE)?.fileId;
+
+/** A reviewer or the automatic decision approved or rejected the document. */
+export const hasFinalDecision = (document: Record<string, unknown>) =>
   isRecord(document.decision) &&
   ['approved', 'rejected'].includes(document.decision.status as string);
 
@@ -375,19 +401,14 @@ const toEarlierReading = (entry: Record<string, unknown> | undefined) => {
 export const getPhotosToCheck = (documents: unknown, identityChecks?: unknown) => {
   const all = (Array.isArray(documents) ? documents : []).filter(isRecord);
   const earlier = getEarlierChecks(identityChecks);
-  const selfie = all.flatMap(getPages).find(page => page.side === SELFIE_SIDE)?.fileId;
+  const selfie = getSelfie(all);
   const toCheck = all
     .filter(
       (document): document is Record<string, unknown> & { id: string } =>
         typeof document.id === 'string',
     )
     .map((document): IDocumentPhotos | undefined => {
-      const pages = getPages(document).filter(page => page.side !== SELFIE_SIDE);
-      const photos = {
-        documentId: document.id,
-        front: pages.find(page => page.side !== BACK_SIDE)?.fileId,
-        back: pages.find(page => page.side === BACK_SIDE)?.fileId,
-      };
+      const photos = { documentId: document.id, ...getSides(document) };
 
       // A document that holds the selfie alone is not an identity document.
       if (!photos.front && !photos.back) return undefined;

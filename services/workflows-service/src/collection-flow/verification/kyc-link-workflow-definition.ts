@@ -31,9 +31,10 @@ const whenDocuments = (rule: string) => ({
  * A case waits in awaiting_capture until the person hands it in, so a reviewer never decides on
  * photos that can still change: the person's uploads are accepted only in awaiting_capture and
  * revision. In automatic_checks the photos are read and the selfie is compared with the
- * portrait (see checks/verification-checks.service.ts); the case reaches a reviewer with the
+ * portrait (see checks/verification-checks.service.ts); the case reaches review with the
  * result. A reviewer decides document by document; the case follows once every document has a
- * decision.
+ * decision. Where the findings allow, the checks store that decision themselves (see
+ * checks/automatic-decision.ts), and the case passes through review without stopping.
  */
 export const buildKycLinkWorkflowDefinition = (projectId: string) =>
   ({

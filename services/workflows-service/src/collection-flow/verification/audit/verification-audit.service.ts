@@ -12,6 +12,8 @@ export const AuditAction = {
   PERSON_VIEWED: 'verification.person_viewed',
   /** The verification and everything about the person in it was deleted. */
   DELETED: 'verification.deleted',
+  /** The automatic checks settled the case, or left it to a reviewer. */
+  DECIDED: 'verification.decided_automatically',
 } as const;
 
 export type TAuditAction = (typeof AuditAction)[keyof typeof AuditAction];

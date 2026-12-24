@@ -15,15 +15,30 @@ import { WorkflowRuntimeDataRepository } from '@/workflow/workflow-runtime-data.
 import { WorkflowService } from '@/workflow/workflow.service';
 
 import {
+  ActorType,
+  AuditAction,
+  VerificationAuditService,
+} from '../audit/verification-audit.service';
+import {
   AUTOMATIC_CHECKS_STATE,
   CHECKS_DONE_EVENT,
   KYC_LINK_WORKFLOW_NAME,
 } from '../verification.consts';
 import {
+  decide,
+  getDecisionSettings,
+  getEarlierOutcome,
+  getEarlierRetakeReasons,
+  getRetakesSoFar,
+  Outcome,
+  toDocumentDecision,
+} from './automatic-decision';
+import {
   CheckFlag,
   describeFlags,
   getEarlierChecks,
   getPhotosToCheck,
+  hasFinalDecision,
   type ICheckedPhotos,
   type IDocumentPhotos,
   isSamePhotos,
@@ -35,7 +50,10 @@ import {
   toFaceSummary,
   toReadingSummary,
   type TPhotosToCheck,
+  getIdentityChecks,
+  IDENTITY_CHECKS_OUTPUT,
 } from './check-results';
+import { compareNames, NameMatch, type TNameMatch } from './name-match';
 import {
   type ICheckImage,
   VerificationServiceClient,
@@ -43,8 +61,6 @@ import {
 } from './verification-service.client';
 
 /** Where the outcome of the checks is kept in a case: context.pluginsOutput.identityChecks. */
-const IDENTITY_CHECKS_OUTPUT = 'identityChecks';
-
 // Reading and comparing is slow and takes memory. Past this number of documents, which no
 // honest verification reaches, the rest go to the reviewer unchecked.
 const MAX_DOCUMENTS = 3;
@@ -73,6 +89,8 @@ interface ICheckedDocument {
   /** What was read, to be shown on the document. Empty when the document was not read. */
   properties: Partial<Record<string, string | boolean>>;
   check: TDocumentCheck;
+  /** The document was read in this run, not only compared with a new selfie. */
+  wasRead?: boolean;
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -90,10 +108,44 @@ const describeError = (error: unknown) => {
   return typeof code === 'string' ? `${error.name} ${code}` : error.name;
 };
 
-const getIdentityChecks = (context: unknown) =>
-  isRecord(context) && isRecord(context.pluginsOutput)
-    ? context.pluginsOutput[IDENTITY_CHECKS_OUTPUT]
-    : undefined;
+/** The name the product gave for the person when it created the verification, if it gave one. */
+const getGivenName = (context: Record<string, unknown>) => {
+  const entity = isRecord(context.entity) ? context.entity : {};
+
+  return isRecord(entity.data) ? entity.data : {};
+};
+
+const NAME_PRINTED_CHECK = 'name-printed-on-document';
+
+/**
+ * Adds the finding that the document's name is not, or may not be, the one the product gave.
+ * Only a name read in this run, from a machine-readable zone whose check digits hold, is
+ * compared: anything else may be misread, or printed by anyone.
+ *
+ * Check digits do not cover the name, so a name with nothing in common counts as another
+ * person's only when the document also prints the name its zone holds. Where that could not be
+ * told, the zone's name may be misread, and the finding is the weaker one.
+ */
+const withNameCheck = (
+  document: ICheckedDocument,
+  givenName: Record<string, unknown>,
+): ICheckedDocument => {
+  const { check, properties, wasRead } = document;
+  const isReliable = check.reading?.source === 'mrz' && check.reading.mrzValid === true;
+
+  if (!wasRead || !isReliable) return document;
+
+  const isNamePrinted = check.reading?.checks.some(
+    ({ name, result }) => name === NAME_PRINTED_CHECK && result === 'pass',
+  );
+  const flags: Partial<Record<TNameMatch, TCheckFlag>> = {
+    [NameMatch.MISMATCH]: isNamePrinted ? CheckFlag.NAME_DIFFERS : CheckFlag.NAME_MAY_DIFFER,
+    [NameMatch.UNCERTAIN]: CheckFlag.NAME_MAY_DIFFER,
+  };
+  const flag = flags[compareNames(givenName, properties)];
+
+  return flag ? { ...document, check: { ...check, flags: [...check.flags, flag] } } : document;
+};
 
 const getPhotos = (context: unknown) =>
   getPhotosToCheck(isRecord(context) ? context.documents : undefined, getIdentityChecks(context));
@@ -102,9 +154,11 @@ const getPhotos = (context: unknown) =>
  * Runs the automatic checks of a verification after the person handed it in: every identity
  * document is read and its portrait compared with the selfie (services/verification-service).
  * What was read goes into the document's fields, the outcome of the checks under
- * context.pluginsOutput.identityChecks, and the case moves on to a reviewer.
+ * context.pluginsOutput.identityChecks, and the case moves on.
  *
- * The checks inform a reviewer; they decide nothing here. They run in this process, one case at
+ * Where it moves to is decided from what the checks found (see automatic-decision.ts): the
+ * case is rejected, sent back to the person for new photos, approved if that is switched on,
+ * or left to a reviewer. The checks run in this process, one case at
  * a time, outside the request that handed the case in. A case whose checks were interrupted,
  * or whose service did not answer, is picked up again by a regular sweep, in any instance of
  * the backend.
@@ -126,10 +180,21 @@ export class VerificationChecksService implements OnApplicationBootstrap, OnAppl
     private readonly client: VerificationServiceClient,
     private readonly logger: AppLoggerService,
     private readonly cls: ClsService,
+    private readonly auditService: VerificationAuditService,
   ) {}
 
   onApplicationBootstrap() {
     if (process.env.NODE_ENV === 'test') return;
+
+    const { enabled, approval } = getDecisionSettings();
+
+    this.logger.log(
+      enabled
+        ? `Verifications are decided without a reviewer where the checks allow; approval is ${
+            approval ? 'on' : 'off'
+          } (KYC_AUTOMATIC_DECISIONS, KYC_AUTOMATIC_APPROVAL)`
+        : 'Every verification goes to a reviewer (KYC_AUTOMATIC_DECISIONS is off)',
+    );
 
     if (!this.client.isConfigured()) {
       this.logger.warn(
@@ -382,6 +447,7 @@ export class VerificationChecksService implements OnApplicationBootstrap, OnAppl
 
       return {
         documentId,
+        wasRead: Boolean(read),
         properties: toDocumentProperties(read && readIdentity(read).values, face),
         check: toDocumentCheck({
           photos,
@@ -440,7 +506,12 @@ export class VerificationChecksService implements OnApplicationBootstrap, OnAppl
   }
 
   /**
-   * Writes the result into the case and moves it on to a reviewer.
+   * Writes the result into the case, decides it where the findings allow, and moves it on.
+   *
+   * A decision is stored on the documents in the form a reviewer's has. The case then leaves
+   * review at once, by the same rules and with the same message to the product as after a
+   * reviewer decided. Nothing is decided for a case in which a reviewer already approved or
+   * rejected a document.
    *
    * The photos were read before the case was locked here, so the case may have changed since:
    * finished by another instance, or holding other photos. Then nothing is written; if the case
@@ -450,7 +521,7 @@ export class VerificationChecksService implements OnApplicationBootstrap, OnAppl
     caseId: string,
     projectId: TProjectId,
     photos: TPhotosToCheck,
-    checked: ICheckedDocument[],
+    checkedDocuments: ICheckedDocument[],
   ) {
     await this.prismaService.$transaction(async transaction => {
       const lockedCase = await this.workflowRuntimeDataRepository.findByIdAndLock(
@@ -469,11 +540,39 @@ export class VerificationChecksService implements OnApplicationBootstrap, OnAppl
       }
 
       const context = isRecord(lockedCase.context) ? lockedCase.context : {};
+      const givenName = getGivenName(context);
+      const checked = checkedDocuments.map(document => withNameCheck(document, givenName));
       const byDocument = new Map(checked.map(document => [document.documentId, document]));
       const caseDocuments = (Array.isArray(context.documents) ? context.documents : []).filter(
         isRecord,
       );
-      const documents = caseDocuments.map(document => {
+      // Results of documents that are still in the case and were not checked this time.
+      const kept = [...getEarlierChecks(getIdentityChecks(context)).values()].filter(
+        ({ documentId }) =>
+          !byDocument.has(documentId) && caseDocuments.some(({ id }) => id === documentId),
+      );
+      const retakesSoFar = getRetakesSoFar(getIdentityChecks(context));
+      // A case a reviewer has had is theirs: they asked for the new photos, and they see what
+      // the checks say about them. That is a case with a document they approved or rejected,
+      // and a case that was checked before and comes back from anything but this service's own
+      // request for new photos. A reviewer who sends every document back leaves no decision
+      // on them, so the documents alone do not say it.
+      const earlierChecks = getIdentityChecks(context);
+      const isWithReviewer =
+        caseDocuments.some(hasFinalDecision) ||
+        (isRecord(earlierChecks) &&
+          typeof earlierChecks.checkedAt === 'string' &&
+          getEarlierOutcome(earlierChecks) !== Outcome.RETAKE);
+      const decision = decide(
+        isWithReviewer ? [] : checked.map(({ check }) => check),
+        retakesSoFar,
+        getDecisionSettings(),
+        getEarlierRetakeReasons(earlierChecks),
+      );
+      const documentDecision = toDocumentDecision(decision);
+      const withDecision = (document: Record<string, unknown>) =>
+        documentDecision ? { ...document, decision: documentDecision } : document;
+      const documents = caseDocuments.map(withDecision).map(document => {
         const result = byDocument.get(document.id as string);
 
         if (!result) return document;
@@ -514,12 +613,6 @@ export class VerificationChecksService implements OnApplicationBootstrap, OnAppl
         });
       }
 
-      // Results of documents that are still in the case and were not checked this time.
-      const kept = [...getEarlierChecks(getIdentityChecks(context)).values()].filter(
-        ({ documentId }) =>
-          !byDocument.has(documentId) && caseDocuments.some(({ id }) => id === documentId),
-      );
-
       await this.workflowService.event(
         {
           id: caseId,
@@ -530,6 +623,12 @@ export class VerificationChecksService implements OnApplicationBootstrap, OnAppl
               pluginsOutput: {
                 [IDENTITY_CHECKS_OUTPUT]: {
                   checkedAt,
+                  automaticDecision: {
+                    outcome: decision.outcome,
+                    reasons: decision.reasons,
+                    decidedAt: checkedAt,
+                    retakes: retakesSoFar + (decision.outcome === Outcome.RETAKE ? 1 : 0),
+                  },
                   documents: [
                     ...kept,
                     ...checked.map(({ documentId, check }) => ({
@@ -547,6 +646,19 @@ export class VerificationChecksService implements OnApplicationBootstrap, OnAppl
         },
         [projectId],
         projectId,
+        transaction,
+      );
+      // Recorded with the decision itself: a case is not settled without a trace of why.
+      await this.auditService.record(
+        [
+          {
+            projectId,
+            verificationId: caseId,
+            action: AuditAction.DECIDED,
+            actor: { type: ActorType.SYSTEM },
+            detail: { outcome: decision.outcome, reasons: decision.reasons.join(',') },
+          },
+        ],
         transaction,
       );
       await this.workflowService.event(

@@ -114,6 +114,9 @@ const VALUE_PATTERNS = {
 
 type TIdentityField = keyof typeof VALUE_PATTERNS;
 
+/** The fields of a document that say who holds it and which document it is. */
+export const IDENTITY_FIELDS = Object.keys(VALUE_PATTERNS) as TIdentityField[];
+
 const DATE_FIELDS: TIdentityField[] = ['dateOfBirth', 'expirationDate'];
 
 /** A day that exists: 2030-02-31 has the form of a date and is none. */
@@ -161,6 +164,20 @@ export const readIdentity = (reading: IDocumentReading) => {
 };
 
 export type TIdentityValues = ReturnType<typeof readIdentity>['values'];
+
+/**
+ * Stored values that were read from a document: its identity fields that hold a text. Nothing
+ * for a result stored before the values were kept with it.
+ */
+export const toReadValues = (stored: unknown): TIdentityValues | undefined =>
+  isRecord(stored)
+    ? Object.fromEntries(
+        IDENTITY_FIELDS.filter(field => typeof stored[field] === 'string').map(field => [
+          field,
+          stored[field],
+        ]),
+      )
+    : undefined;
 
 /**
  * What is kept of a document reading: where the data came from and the outcome of each check,
@@ -260,6 +277,7 @@ export const toDocumentCheck = ({
   hashes,
   earlierHashes = [],
   reading,
+  readValues,
   face,
   flags = [],
   problem,
@@ -270,6 +288,12 @@ export const toDocumentCheck = ({
   /** Of the photos handed in before these, as far as they are known. */
   earlierHashes?: string[];
   reading?: TReadingSummary;
+  /**
+   * The identity data read from these photos; empty when nothing was read. The document's fields
+   * start out as these and a reviewer can correct them: kept, the two can be told apart. Left
+   * out when it is not known what was read.
+   */
+  readValues?: TIdentityValues;
   face?: TFaceSummary;
   flags?: TCheckFlag[];
   /** Why the service refused a photo, in its words: the field and the problem, nothing else. */
@@ -288,6 +312,7 @@ export const toDocumentCheck = ({
     earlierHashes: [...new Set(earlierHashes)].slice(-MAX_EARLIER_HASHES),
   }),
   ...(reading && { reading }),
+  ...(readValues && { readValues }),
   ...(face && { face }),
   ...(problem && { problem }),
 });
@@ -319,6 +344,11 @@ export interface IDocumentPhotos {
   earlierHashes?: string[];
   /** For scope `all`: the files the last check looked at. A photo kept from then is no repeat. */
   earlierFileIds?: string[];
+  /**
+   * What the document's values were read as, should this run not read it: empty for a document
+   * the checks have not written to yet, left out when it is not on record.
+   */
+  earlierReadValues?: TIdentityValues;
 }
 
 const SELFIE_SIDE = 'selfie';
@@ -383,6 +413,33 @@ const toEarlierFlags = (entry: Record<string, unknown> | undefined) => {
   return flags.length ? flags : [CheckFlag.CHECKS_NOT_RUN];
 };
 
+/**
+ * What the values of a document were read as, for a run that does not read it.
+ *
+ * A document the checks have not written to was handed in, or handed in again, since anything
+ * was read: nothing was. The checks leave their findings on every document they store a result
+ * for, and a new hand-in takes them away with everything else. Any other document got its
+ * values from the check of the photos it still holds, if that check kept what it read: also one
+ * a reviewer has since emptied, whose values are still what was read. Otherwise it is not
+ * known, and nothing is made up.
+ */
+const toEarlierReadValues = (
+  document: Record<string, unknown>,
+  entry: Record<string, unknown> | undefined,
+  sides: { front?: string; back?: string },
+): TIdentityValues | undefined => {
+  const properties: Record<string, unknown> = isRecord(document.properties)
+    ? document.properties
+    : {};
+
+  if (typeof properties.automaticChecks !== 'string') return {};
+
+  const checked: Record<string, unknown> = isRecord(entry?.photos) ? entry!.photos : {};
+  const isSame = (side: 'front' | 'back') => (checked[side] ?? null) === (sides[side] ?? null);
+
+  return isSame('front') && isSame('back') ? toReadValues(entry?.readValues) : undefined;
+};
+
 const toEarlierReading = (entry: Record<string, unknown> | undefined) => {
   const reading = entry?.reading;
 
@@ -414,6 +471,7 @@ export const getPhotosToCheck = (documents: unknown, identityChecks?: unknown) =
       if (!photos.front && !photos.back) return undefined;
 
       const entry = earlier.get(document.id);
+      const earlierReadValues = toEarlierReadValues(document, entry, photos);
 
       if (!hasFinalDecision(document)) {
         const earlierHashes = [...toHashes(entry?.earlierHashes), ...toHashes(entry?.hashes)];
@@ -425,6 +483,7 @@ export const getPhotosToCheck = (documents: unknown, identityChecks?: unknown) =
           ...photos,
           scope: 'all',
           ...(earlierHashes.length > 0 && { earlierHashes, earlierFileIds }),
+          ...(earlierReadValues && { earlierReadValues }),
         };
       }
 
@@ -440,6 +499,7 @@ export const getPhotosToCheck = (documents: unknown, identityChecks?: unknown) =
         scope: 'face',
         earlierReading,
         ...(!earlierReading && { earlierFlags: toEarlierFlags(entry) }),
+        ...(earlierReadValues && { earlierReadValues }),
       };
     })
     .filter((photos): photos is IDocumentPhotos => Boolean(photos));

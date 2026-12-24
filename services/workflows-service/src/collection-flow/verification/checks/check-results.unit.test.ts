@@ -8,6 +8,7 @@ import {
   toDocumentProperties,
   toFaceSummary,
   toReadingSummary,
+  toReadValues,
 } from './check-results';
 import type { IDocumentReading, IFaceMatch } from './verification-service.client';
 
@@ -183,6 +184,32 @@ describe('toDocumentCheck', () => {
   });
 });
 
+describe('toDocumentCheck and what was read', () => {
+  it('keeps the values that were read, and an empty set for photos nothing was read from', () => {
+    expect(toDocumentCheck({ photos, readValues: { lastName: 'ERIKSSON' } }).readValues).toEqual({
+      lastName: 'ERIKSSON',
+    });
+    expect(toDocumentCheck({ photos, readValues: {} }).readValues).toEqual({});
+  });
+
+  it('says nothing about it when it is not known', () => {
+    expect(toDocumentCheck({ photos })).not.toHaveProperty('readValues');
+  });
+});
+
+describe('toReadValues', () => {
+  it('gives the identity fields that are texts and nothing else', () => {
+    expect(
+      toReadValues({ firstName: 'ANNA', lastName: 7, sex: null, isFaceMatching: true, x: 'y' }),
+    ).toEqual({ firstName: 'ANNA' });
+    expect(toReadValues({})).toEqual({});
+  });
+
+  it.each([undefined, null, 'text', ['ANNA']])('gives nothing for %p', stored => {
+    expect(toReadValues(stored)).toBeUndefined();
+  });
+});
+
 describe('describeFlags', () => {
   it('reads as one line for the reviewer', () => {
     expect(describeFlags([CheckFlag.EXPIRED, CheckFlag.FACE_NO_MATCH])).toBe(
@@ -298,7 +325,14 @@ describe('getPhotosToCheck', () => {
     ).toEqual({
       selfie: 'file-selfie',
       documents: [
-        { documentId: 'id_card~id_card', scope: 'all', front: 'file-front', back: 'file-back' },
+        {
+          documentId: 'id_card~id_card',
+          scope: 'all',
+          front: 'file-front',
+          back: 'file-back',
+          // Nothing was read from it yet.
+          earlierReadValues: {},
+        },
       ],
     });
   });
@@ -312,8 +346,83 @@ describe('getPhotosToCheck', () => {
     ).toEqual({
       selfie: 'file-selfie',
       documents: [
-        { documentId: 'passport~passport', scope: 'all', front: 'file-front', back: undefined },
+        {
+          documentId: 'passport~passport',
+          scope: 'all',
+          front: 'file-front',
+          back: undefined,
+          earlierReadValues: {},
+        },
       ],
+    });
+  });
+
+  describe('what the values of a document were read as', () => {
+    // As the checks leave a document: with their findings next to what they read.
+    const written = { lastName: 'Eriksson', automaticChecks: 'Nothing found' };
+    const card = (front: string, properties: unknown = written) => [
+      { id: 'id_card~id_card', properties, pages: [page('front', front), page('back')] },
+    ];
+    const earlier = (entry: Record<string, unknown>) => ({
+      documents: [
+        {
+          documentId: 'id_card~id_card',
+          photos: { front: 'file-front', back: 'file-back', selfie: 'file-selfie' },
+          readValues: { lastName: 'ERIKSSON' },
+          ...entry,
+        },
+      ],
+    });
+    const earlierReadValues = (documents: unknown, identityChecks?: unknown) =>
+      getPhotosToCheck(documents, identityChecks).documents[0]?.earlierReadValues;
+
+    it('is what the check of the photos it still holds read', () => {
+      expect(earlierReadValues(card('file-front'), earlier({}))).toEqual({ lastName: 'ERIKSSON' });
+    });
+
+    it('is not known once a photo of the document was replaced, added or taken away', () => {
+      expect(earlierReadValues(card('file-front-2'), earlier({}))).toBeUndefined();
+      expect(
+        earlierReadValues(card('file-front'), earlier({ photos: { front: 'file-front' } })),
+      ).toBeUndefined();
+      expect(
+        earlierReadValues(
+          [{ id: 'id_card~id_card', properties: written, pages: [page('front')] }],
+          earlier({}),
+        ),
+      ).toBeUndefined();
+    });
+
+    it('is not made up for a result stored without it', () => {
+      expect(
+        earlierReadValues(card('file-front'), earlier({ readValues: undefined })),
+      ).toBeUndefined();
+      expect(earlierReadValues(card('file-front'))).toBeUndefined();
+    });
+
+    it.each([{}, null, 'none', { isFaceMatching: true }])(
+      'is nothing at all for a document the checks have not written to (%p), whatever was read before',
+      properties => {
+        // Handed in again with the same photos: the hand-in emptied the document.
+        expect(earlierReadValues(card('file-front', properties), earlier({}))).toEqual({});
+        expect(earlierReadValues(card('file-front-2', properties))).toEqual({});
+      },
+    );
+
+    it('is still what was read for a document a reviewer took every value out of', () => {
+      const emptied = { lastName: '', automaticChecks: 'Nothing found' };
+
+      expect(earlierReadValues(card('file-front', emptied), earlier({}))).toEqual({
+        lastName: 'ERIKSSON',
+      });
+    });
+
+    it('is nothing for a document the checks wrote to without reading anything', () => {
+      const unread = { automaticChecks: 'The automatic checks did not run' };
+
+      expect(earlierReadValues(card('file-front', unread), earlier({ readValues: {} }))).toEqual(
+        {},
+      );
     });
   });
 
@@ -359,6 +468,8 @@ describe('getPhotosToCheck', () => {
           front: 'file-passport',
           back: undefined,
           earlierReading: earlier('file-selfie-1').documents[0]?.reading,
+          // The document holds no values, so none were read.
+          earlierReadValues: {},
         },
       ]);
     });

@@ -194,6 +194,17 @@ describe('VerificationChecksService', () => {
         flags: [],
         // The files the result is about.
         photos: { front: 'file-front', back: undefined, selfie: 'file-selfie' },
+        // What was read from them, to tell a reviewer's later correction from it.
+        readValues: {
+          firstName: 'ANNA MARIA',
+          lastName: 'ERIKSSON',
+          documentNumber: 'L898902C3',
+          dateOfBirth: '1974-08-12',
+          expirationDate: '2032-04-15',
+          nationality: 'UTO',
+          issuingCountry: 'UTO',
+          sex: 'F',
+        },
         face: expect.objectContaining({ decision: 'match', similarity: 0.71 }),
       }),
     ]);
@@ -1052,7 +1063,11 @@ describe('VerificationChecksService', () => {
         {
           id: 'passport~passport',
           decision: { status: 'approved' },
-          properties: { lastName: 'ERIKSSON', isFaceMatching: true },
+          properties: {
+            lastName: 'ERIKSSON',
+            isFaceMatching: true,
+            automaticChecks: 'The document has expired',
+          },
           pages: [page('front', 'file-passport')],
         },
         { id: 'id_card~id_card', properties: {}, pages: [page('card')] },
@@ -1072,6 +1087,7 @@ describe('VerificationChecksService', () => {
                 checks: [{ name: 'not-expired', result: 'fail' }],
                 leftOut: [],
               },
+              readValues: { lastName: 'ERIKSEN' },
               face: { decision: 'match' },
             },
             { documentId: 'id_card~id_card', flags: ['document-expired'], photos: {} },
@@ -1096,6 +1112,7 @@ describe('VerificationChecksService', () => {
       expect(stored.documents[0].properties).toEqual({
         lastName: 'ERIKSSON',
         isFaceMatching: true,
+        automaticChecks: 'The document has expired',
       });
       expect(stored.documents[1].properties.lastName).toBe('ERIKSSON');
       expect(flagsByDocument(stored)).toEqual([
@@ -1127,6 +1144,8 @@ describe('VerificationChecksService', () => {
         'passport~passport',
         ['automatic-checks-not-run'],
       ]);
+      // Nothing on record says what was read, so nothing is claimed about it.
+      expect(stored.pluginsOutput.identityChecks.documents[0]).not.toHaveProperty('readValues');
     });
 
     it('compares its portrait again once the selfie was replaced', async () => {
@@ -1155,6 +1174,8 @@ describe('VerificationChecksService', () => {
         flags: ['document-expired', 'face-does-not-match'],
         photos: { front: 'file-passport', selfie: 'file-selfie-2' },
         reading: { source: 'mrz' },
+        // Still what the machine read, which the reviewer corrected before approving.
+        readValues: { lastName: 'ERIKSEN' },
       });
     });
   });

@@ -361,7 +361,15 @@ export class VerificationChecksService implements OnApplicationBootstrap, OnAppl
   }
 
   private withoutChecks(
-    { documentId, front, back, earlierReading, earlierFlags = [], earlierHashes }: IDocumentPhotos,
+    {
+      documentId,
+      front,
+      back,
+      earlierReading,
+      earlierFlags = [],
+      earlierHashes,
+      earlierReadValues,
+    }: IDocumentPhotos,
     selfie: string | undefined,
     flag: TCheckFlag,
     problem?: string,
@@ -374,6 +382,8 @@ export class VerificationChecksService implements OnApplicationBootstrap, OnAppl
         // Kept, so that the next hand-in is still compared with them.
         earlierHashes,
         reading: earlierReading,
+        // Nothing is read here: what the document holds was read earlier, or never.
+        readValues: earlierReadValues,
         flags: [flag, ...earlierFlags],
         problem,
       }),
@@ -414,6 +424,7 @@ export class VerificationChecksService implements OnApplicationBootstrap, OnAppl
       earlierFlags = [],
       earlierHashes = [],
       earlierFileIds = [],
+      earlierReadValues,
     } = document;
     const photos: ICheckedPhotos = { front, back, selfie: selfie?.fileId };
 
@@ -454,6 +465,7 @@ export class VerificationChecksService implements OnApplicationBootstrap, OnAppl
           hashes,
           earlierHashes,
           reading: read ? toReadingSummary(read) : earlierReading,
+          readValues: read ? readIdentity(read).values : earlierReadValues,
           face,
           flags: [
             ...earlierFlags,

@@ -268,6 +268,75 @@ curl -H "Authorization: Bearer $API_KEY" https://api.example.com/api/v1/external
 - After a deletion (`DELETE /external/verifications/{id}`) the answer is 404: what the product
   copied is then the product's to delete.
 
+## Decisions without a reviewer
+
+Once a person hands in, the checks read the document and compare the selfie with its portrait,
+and the service decides what it can on its own. The product hears of it like any other change:
+a `verification.status_changed` message.
+
+| What was found | What happens | Status the product gets |
+|---|---|---|
+| The document has expired | Rejected | `rejected` |
+| Its name has nothing in common with the name the product gave | Rejected | `rejected` |
+| A photo may be at fault: the document could not be read, its two sides differ, no face in the selfie, the face does not match or is a borderline match, a photo was sent a second time | The person is asked for new photos, up to twice | `resubmission_requested`, with what to do better |
+| The face still does not match after two requests, the last of them for that reason | Rejected | `rejected` |
+| Anything else that is still there after two requests | Left to a reviewer | `submitted` until they decide |
+| The name is partly the one the product gave, spelled differently, or could not be compared | Left to a reviewer | `submitted` until they decide |
+| Read from a barcode only, or the checks could not run | Left to a reviewer | `submitted` until they decide |
+| Nothing | Left to a reviewer; approved if approval is on | `submitted`, or `approved` |
+
+After `resubmission_requested` the person needs a new link: the product asks for one with
+`POST /external/verifications/{id}/link`. The person takes every photo again, whichever one
+was at fault. A case a reviewer has had stays with the reviewers: once they approved or
+rejected one of its documents, or sent it back for new photos, nothing is decided for it here.
+
+The name is compared when the product gave one and the document has a machine-readable zone.
+It is the name of the product's latest `POST /external/verifications` for the person, so a
+product can correct it while the verification is open.
+
+- A match: every word of the last name and the first given name are on the document. "Öztürk"
+  and "OZTURK", middle names the product does not know, and one misread letter in a word of
+  four letters or more all match.
+- Rejected: nothing of the name is on the document, not even in another spelling, and the
+  document prints the same name its zone holds (a name is not covered by the zone's check
+  digits, so this is the sign that it was read right).
+- Everything else goes to a reviewer: "Dmitry" and "DMITRII", "Alex" and "ALEXANDER", a second
+  surname the document lacks, a name the zone cut short, names of one or two letters ("Lee" and
+  "YI"), and a name given in other letters than Latin ones, which cannot be compared.
+- Only the parts the product gave are compared: with a first name alone, any document with
+  that first name matches. Send both.
+- **No name given, no name checked.** A product that knows only an email address when the
+  verification starts sends `userId` and `email` and leaves the name out. `userId` can be the
+  address itself; it then also travels in every webhook message, so the product's own id of
+  the person is the better choice where there is one. The person is listed in the back office
+  under the name read from their document, and the product's server reads that name, with
+  everything else on the document, from `GET /external/verifications/{id}/details` (above).
+  Such a verification says that the person holds a valid document and looks like its portrait;
+  who they are is what the document says.
+
+Two settings in `backend.env` control this. Change one, then run `deploy.sh apply`.
+
+- `KYC_AUTOMATIC_DECISIONS=on`. `off` sends every case to a reviewer. Any other value, and no
+  line at all, means on: a server whose `backend.env` was made before this setting existed
+  starts deciding with the release that brings it. The backend logs which it is when it starts.
+- `KYC_AUTOMATIC_APPROVAL=off`. `on` approves cases in which nothing was found. **Keep it off
+  until there is a liveness check.** The checks tell whether the selfie shows the person on the
+  document. They do not tell whether a live person took it: a printed photo of the document's
+  owner, held up to the camera, passes. Rejections and requests for new photos do not have that
+  weakness; approvals do.
+
+Whatever these say, nothing is approved, and nobody is rejected for a face that does not match,
+while the verification service runs with `FACE_THRESHOLDS_CALIBRATED=false`: its thresholds are
+then guesses. Measure them on your own pairs of documents and selfies first (see
+`services/verification-service/README.md`).
+
+Every decision is in the audit log (`VerificationAuditEvent`, action
+`verification.decided_automatically`) with its outcome and the findings behind it, and on the
+case in the Back Office as "Decided automatically". A person who objects to a rejection needs a
+way to have someone look again; where the GDPR applies that is a right (Article 22).
+Reopening a decided case is not built: for a second look, the product creates a new
+verification for the person, which a reviewer decides if the checks leave it to one.
+
 ## Reviewer accounts
 
 Reviewers sign in with a password and a code from an authenticator app. Accounts are made

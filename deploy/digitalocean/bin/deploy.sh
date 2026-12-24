@@ -79,8 +79,16 @@ compose() {
   local release_dir="$1"
   shift
   write_run_env "$release_dir"
+  local files=(-f "$release_dir/docker-compose.yml")
+  # The local rehearsal only (../local/rehearse.sh): its stand-ins for the database and Spaces.
+  # Never set on a server; the SSH command cannot set it.
+  if [ -n "${KYC_COMPOSE_OVERRIDE:-}" ]; then
+    [ "$ENVIRONMENT" != production ] && [ -z "${SSH_ORIGINAL_COMMAND:-}" ] && [ "$KYC_DIR" != /opt/kyc ] ||
+      fail "KYC_COMPOSE_OVERRIDE is for the local rehearsal only."
+    files+=(-f "$KYC_COMPOSE_OVERRIDE")
+  fi
   SECRETS_DIR="$SECRETS_DIR" docker compose --project-name kyc --project-directory "$release_dir" \
-    -f "$release_dir/docker-compose.yml" --env-file "$release_dir/run.env" "$@"
+    "${files[@]}" --env-file "$release_dir/run.env" "$@"
 }
 
 # The release a link (current or previous) points to; empty when there is none yet, as on a new

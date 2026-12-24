@@ -11,6 +11,9 @@
 	email {$ACME_EMAIL}
 	# No admin API: the configuration only changes with a new image.
 	admin off
+	# A client that names no server (one opening an IP address, as in the local rehearsal) gets
+	# the verification page's certificate.
+	default_sni {$KYC_DOMAIN}
 	# Nothing sits in front of Caddy: it ignores X-Forwarded-For from clients and passes the
 	# client's own address to the backend, which trusts exactly one proxy.
 }

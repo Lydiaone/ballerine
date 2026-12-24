@@ -22,9 +22,11 @@
     countDocumentEdges,
     createScanState,
     GrayImage,
+    hasEdge,
     meanBrightness,
     motion,
     SCAN_THRESHOLDS,
+    SIDES,
     ScanState,
     sharpness,
     toGray,
@@ -56,9 +58,11 @@
   const CAPTURED_DELAY_MS = 900;
   const JPEG_QUALITY = 0.95;
 
-  // Live measurements for tuning the thresholds: development only, with ?scan-debug in the URL.
-  const showMeasurements =
-    import.meta.env.DEV && new URLSearchParams(window.location.search).has('scan-debug');
+  // Live measurements for tuning the thresholds: in development with ?scan-debug in the URL, and in
+  // a build made with VITE_SCAN_DEBUG=true (the local rehearsal only, never staging or production).
+  const showMeasurements = import.meta.env.DEV
+    ? new URLSearchParams(window.location.search).has('scan-debug')
+    : import.meta.env.VITE_SCAN_DEBUG === 'true';
   let measurements = '';
 
   type Status = 'loading' | 'scanning' | 'captured' | 'camera-error';
@@ -217,9 +221,13 @@
 
     if (showMeasurements) {
       const peak = Math.max(0, ...scan.recent.map(reading => reading.sharpness));
+      const sides = SIDES.filter(side => hasEdge(edgeImage, side))
+        .map(side => side[0].toUpperCase())
+        .join('');
       measurements =
-        `${video.videoWidth}x${video.videoHeight} · edges ${edgeCount} · motion ${frameMotion.toFixed(1)}` +
-        ` · sharpness ${frameSharpness.toFixed(0)} (peak ${peak.toFixed(0)}) · light ${brightness.toFixed(0)}`;
+        `${video.videoWidth}x${video.videoHeight} · edges ${edgeCount} ${sides || '-'}` +
+        ` · motion ${frameMotion.toFixed(1)} · sharp ${frameSharpness.toFixed(0)}/${peak.toFixed(0)}` +
+        ` · light ${brightness.toFixed(0)} · ${scan.phase} ${scan.hint ?? ''}`;
     }
 
     if (scan.isBestFrame) [frameCanvas, bestCanvas] = [bestCanvas, frameCanvas];
@@ -673,8 +681,8 @@
   .scan-measurements {
     margin: 8px 0 0;
     font-family: monospace;
-    font-size: 11px;
-    color: var(--muted);
+    font-size: 12px;
+    color: var(--ink);
   }
 
   @keyframes scan-shimmer {

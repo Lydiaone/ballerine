@@ -30,7 +30,24 @@ customer=""
 # The product's addresses for messages before the run, put back afterwards.
 saved_subscriptions=""
 subscriptions_saved=""
+# The API key this run gives an end to, to see that an ended key is refused. Named here before
+# the key is touched, so that it is put back however the run ends.
+ended_key=""
+restore_key() {
+  [ -n "$ended_key" ] || return 0
+  if sql "update \"ApiKey\" set \"validUntil\" = null where id = '$ended_key'" >/dev/null; then
+    ended_key=""
+  else
+    echo "ERROR: the API key $ended_key may still have an end, and is refused if so. Take it away with:" >&2
+    echo "  update \"ApiKey\" set \"validUntil\" = null where id = '$ended_key';" >&2
+  fi
+}
 finish() {
+  # Nothing interrupts the clean-up: a second Ctrl-C would leave the key with its end.
+  trap '' INT TERM HUP
+  restore_key
+  # Entries this run wrote into the audit log itself, to reach the limit on reads.
+  sql "delete from \"VerificationAuditEvent\" where \"actorId\" = 'check-planted'" >/dev/null 2>&1
   if [ -n "$customer" ]; then
     if [ -n "$saved_subscriptions" ]; then
       sql "update \"Customer\" set subscriptions = $saved_subscriptions::jsonb where id = '$customer'" >/dev/null
@@ -413,6 +430,55 @@ expect "and cannot hand in twice" 401 "$(hand_in "$token_a")"
 expect "no new link while the case is with the reviewers" 409 "$(verifications POST "/$case_a/link")"
 expect "no second verification for A either" 409 "$(verifications POST '' "{\"userId\":\"check-a-$stamp\"}")"
 check "which leaves A's case as it was" test "$(document_count "$case_a")" = 2
+
+echo
+echo "What the verification holds about the person"
+expect "the product's server reads it with its key" 200 "$(verifications GET "/$case_a/details")"
+check "and the read is in the audit log" test "$(sql "select count(*) from \"VerificationAuditEvent\" where \"verificationId\" = '$case_a' and action = 'verification.details_read' and \"actorType\" = 'product'")" = 1
+expect "nobody reads it without a key" 401 "$(curl -s -m 30 -o /dev/null -w '%{http_code}' "$API/external/verifications/$case_a/details")"
+expect "the person's link does not open it" 401 "$(status "$token_a" GET "/external/verifications/$case_a/details")"
+expect "nor does another person's link" 401 "$(status "$token_b" GET "/external/verifications/$case_a/details")"
+expect "nor a reviewer's login, on this address" 401 "$(session GET "/external/verifications/$case_a/details" '')"
+expect "there is nothing next to it for the key to open" 404 "$(verifications GET "/$case_a/details/photos")"
+check "the audit log names the key that read it" test "$(sql "select count(*) from \"VerificationAuditEvent\" e join \"ApiKey\" k on k.id = e.\"actorId\" where e.\"verificationId\" = '$case_a' and e.action = 'verification.details_read' and k.\"deletedAt\" is null")" = 1
+# One verification is given out 60 times an hour. One read was made above; 59 more are written
+# into the audit log as if they had been, which is where the reads are counted.
+sql "insert into \"VerificationAuditEvent\" (id, \"projectId\", \"verificationId\", action, \"actorType\", \"actorId\")
+     select 'check-' || gen_random_uuid(), \"projectId\", id, 'verification.details_read', 'product', 'check-planted'
+     from \"WorkflowRuntimeData\", generate_series(1, 59) where id = '$case_a'" >/dev/null
+details_with_headers() {
+  curl -s -m 30 -D "$WORK/headers" -o "$WORK/body" -w '%{http_code}' "$API/external/verifications/$case_a/details" \
+    -H @<(printf 'Authorization: Bearer %s\n' "$(api_key)")
+}
+expect "the sixty-first read of it within an hour is refused" 429 "$(details_with_headers)"
+check "with the time to wait" grep -qiE '^retry-after: [0-9]+' "$WORK/headers"
+check "and nothing about the person" sh -c "! grep -q '\"documents\"' '$WORK/body'"
+check "a refused read is not written into the audit log" test "$(sql "select count(*) from \"VerificationAuditEvent\" where \"verificationId\" = '$case_a' and action = 'verification.details_read'")" = 60
+expect "where the verification stands can still be asked" 200 "$(verifications GET "/$case_a")"
+expect "and another verification can still be read" 200 "$(verifications GET "/$case_b/details")"
+sql "delete from \"VerificationAuditEvent\" where \"actorId\" = 'check-planted'" >/dev/null
+expect "once the hour's reads are fewer it is given out again" 200 "$(verifications GET "/$case_a/details")"
+
+echo
+echo "An API key that was given an end"
+# Only the key this run uses, which the audit log named above, and only if it has no end of its
+# own. It gets its end taken away again below and, should the run stop before, when it ends.
+this_key="$(sql "select e.\"actorId\" from \"VerificationAuditEvent\" e join \"ApiKey\" k on k.id = e.\"actorId\" where e.\"verificationId\" = '$case_a' and e.action = 'verification.details_read' and k.\"deletedAt\" is null and k.\"validUntil\" is null order by e.\"createdAt\" limit 1")"
+if [ -n "$this_key" ]; then
+  ended_key="$this_key"
+  # Said before the key is touched: should the run be killed outright, this is the key to look at.
+  echo "        (giving API key $ended_key an end for the next checks, and taking it away again)"
+  sql "update \"ApiKey\" set \"validUntil\" = now() - interval '1 minute' where id = '$ended_key'" >/dev/null
+  expect "is refused once the end has passed" 401 "$(verifications GET "/$case_a")"
+  expect "for the person's data too" 401 "$(verifications GET "/$case_a/details")"
+  expect "and for a new verification" 401 "$(verifications POST '' "{\"userId\":\"check-e-$stamp\"}")"
+  sql "update \"ApiKey\" set \"validUntil\" = now() + interval '1 day' where id = '$ended_key'" >/dev/null
+  expect "works while the end is still ahead" 200 "$(verifications GET "/$case_a")"
+  restore_key
+  expect "and works again without an end" 200 "$(verifications GET "/$case_a")"
+else
+  echo "skipped the key of this run has an end of its own"
+fi
 
 echo
 echo "The older calls that write a case directly, with the API key"

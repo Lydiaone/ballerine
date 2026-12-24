@@ -94,6 +94,9 @@
 		@backOfficeApi {
 			path /api/v1/internal/* /api/v1/case-management/* /api/v1/metrics/* /api/v1/external/*
 			not path /api/v1/external/swagger*
+			# What a product's server calls with its API key belongs on the API domain, behind
+			# that domain's list of addresses, not here.
+			not path /api/v1/external/verifications /api/v1/external/verifications/*
 		}
 		handle @backOfficeApi {
 			# Reviewers' sessions are cookies: refuse changes sent from any other page (another

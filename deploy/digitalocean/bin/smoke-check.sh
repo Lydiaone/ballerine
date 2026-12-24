@@ -59,6 +59,10 @@ expect "Back Office address: case list needs a sign-in" '401|403' \
   "$(status "https://$backoffice/api/v1/internal/workflows")"
 expect "Back Office address: end-user API is closed" '403|404' \
   "$(status "https://$backoffice/api/v1/collection-flow/link")"
+expect "Back Office address: server API is closed" '403|404' \
+  "$(status "https://$backoffice/api/v1/external/verifications")"
+expect "Back Office address: a person's data is not read here" '403|404' \
+  "$(status "https://$backoffice/api/v1/external/verifications/x/details")"
 expect "Back Office address: API documentation JSON is closed" '403|404' \
   "$(status "https://$backoffice/api/v1/external/swagger/json")"
 expect "API address: API documentation JSON is closed" '403|404' "$(status "https://$api/api/v1/external/swagger/json")"

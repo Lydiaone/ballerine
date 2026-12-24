@@ -172,6 +172,102 @@ The keys `kyc-setup.js` makes have no end. A key that was given one (`validUntil
 `ApiKey` table) is refused from that moment on, like a key that does not exist; `show` says
 which keys have ended.
 
+## The person's data, for the product's server
+
+The status messages and `GET /external/verifications/{id}` say where a verification stands and
+nothing about the person. The product's server reads the rest with its API key:
+
+```sh
+curl -H "Authorization: Bearer $API_KEY" https://api.example.com/api/v1/external/verifications/$ID/details
+```
+
+```json
+{
+  "id": "cmxy...",
+  "userId": "user-42",
+  "status": "approved",
+  "createdAt": "2026-12-23T09:58:11.000Z",
+  "submittedAt": "2026-12-23T10:00:02.000Z",
+  "linkExpiresAt": null,
+  "email": "anna@example.com",
+  "consent": { "givenAt": "2026-12-23T09:58:40.000Z", "version": "2026-12-11" },
+  "automaticDecision": { "outcome": "review", "reasons": [], "decidedAt": "2026-12-23T10:00:09.000Z" },
+  "documents": [
+    {
+      "type": "passport",
+      "firstName": "ANNA MARIA",
+      "lastName": "ERIKSSON",
+      "documentNumber": "L898902C3",
+      "dateOfBirth": "1974-08-12",
+      "expirationDate": "2032-04-15",
+      "nationality": "UTO",
+      "issuingCountry": "UTO",
+      "sex": "F",
+      "correctedByReviewer": [],
+      "decision": { "status": "approved", "reason": null },
+      "checks": {
+        "checkedAt": "2026-12-23T10:00:09.000Z",
+        "readFrom": "mrz",
+        "machineReadableZoneValid": true,
+        "findings": [],
+        "face": { "result": "match", "similarity": 0.61, "calibrated": true }
+      }
+    }
+  ]
+}
+```
+
+- **When to call it.** On the `approved` and `rejected` messages, for the verification the
+  message names. **Not on `submitted`:** that message is sent the moment the person hands in,
+  before the document is read, and no further message follows until a decision. A product that
+  wants the data while a reviewer still has the case asks again a few times, some seconds
+  apart at first and then minutes, and gives up after half an hour: the checks usually take
+  under a minute, and up to about 20 minutes when the verification service has to be tried
+  again. One verification is given out about 60 times an hour (see below), which a dozen
+  such requests stay far under. The checks are over when `checks` is no longer `null`. That does not mean anything was read:
+  with the finding `automatic-checks-not-run` or `document-not-machine-readable` the values
+  stay `null` until a reviewer types them in.
+- **Only `approved` says the data belongs to the person who handed it in.** Before that it is
+  what a photo showed, and after `rejected` it may be someone else's document.
+- **`documents`** lists the identity documents of the case, usually one; it is empty until the
+  person has taken a photo. The values are read from the document's machine-readable zone or
+  barcode. From a zone, names are in capital Latin letters ("OZTURK" for Öztürk) and countries
+  are the document's own codes of up to three letters (`D` for Germany); dates are
+  `YYYY-MM-DD`. What was not read is `null`: a document without a zone or barcode has values
+  only once a reviewer typed them in.
+- **A reviewer can correct a value**, and the corrected one is what is given, in the reviewer's
+  spelling. `correctedByReviewer` names those fields: the ones whose value is not what the
+  machine read from the photos, because a reviewer changed it, typed it in where nothing was
+  read, or took it out. `[]` says every value is as it was read. `checks` goes on describing
+  what the machine read, so `machineReadableZoneValid` does not vouch for a field named there.
+  It is `null` while `checks` is `null`, and for a verification checked before this was kept.
+- **`decision`** is what a reviewer or the service decided about the document: `approved`,
+  `rejected` or `revision` (new photos asked for), with the reason given, which for a reviewer
+  is their own words. `automaticDecision` is what the service decided on its own when the checks
+  ran (`approve`, `reject`, `retake`, or `review` when it left the case to a reviewer), with the
+  findings behind it.
+- **`checks`** is what the automatic checks found in the photos the document holds now.
+  `findings` are the codes of the table below with a sentence each. `face.result` is `match`,
+  `no-match`, `uncertain` or `not-comparable`; while `calibrated` is `false` it is a hint only.
+  After the person sent new photos, `checks` and `automaticDecision` are `null` until those are
+  checked: what was found in the photos before them is not passed off as being about these.
+- **`consent`** is when the person agreed to the photos being taken and compared, and to which
+  wording. With `resubmission_requested` there is also `retake`, as in the status request.
+- **The photos are not given out.** Reviewers see them in the Back Office.
+- **Every read that is given out is recorded** in the audit log (`verification.details_read`)
+  with the API key that made it: `actorId` is the key's id, which `kyc-setup.js show` lists next to when the key
+  was made and replaced. A deletion by the product is recorded the same way. The id is not the
+  key and cannot be used as one.
+- **One verification is given out about 60 times an hour.** The next request is answered `429`
+  with a `Retry-After` header that says in how many seconds to ask again. It gives nothing out
+  and is not written to the audit log; the backend's own log has it as an error. The reads are
+  counted in the audit log, so a restart does not start the count over. The limit is per
+  verification: the status request and other verifications are not affected. It keeps a server
+  that asks in a loop from filling the log. It is not an exact quota, since requests sent at the
+  same moment can pass together, and not a limit on how many verifications a key can read.
+- After a deletion (`DELETE /external/verifications/{id}`) the answer is 404: what the product
+  copied is then the product's to delete.
+
 ## Reviewer accounts
 
 Reviewers sign in with a password and a code from an authenticator app. Accounts are made

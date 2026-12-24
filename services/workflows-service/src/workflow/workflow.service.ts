@@ -1004,6 +1004,13 @@ export class WorkflowService {
         throw new ConflictException('This verification is not waiting for a review.');
       }
 
+      // "revised" counts as decided without being an approval, a rejection or a request for
+      // new photos. A verification has no use for it, and a document left that way would be
+      // read again on top of what a reviewer corrected.
+      if (workflowDefinition.name === KYC_LINK_WORKFLOW_NAME && decision.status === 'revised') {
+        throw new BadRequestException('A verification document cannot be marked as revised.');
+      }
+
       // `name` is always `approve` and not `approved` etc.
       const Status = {
         approve: 'approved',

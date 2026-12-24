@@ -18,6 +18,7 @@ describe('isOpenToApiKey', () => {
       '/api/v1/external/verifications?projectId=p',
       '/api/v1/external/verifications/cmxit4mfd000bnqe8fofwsnv8',
       '/api/v1/external/verifications/cmxit4mfd000bnqe8fofwsnv8/link',
+      '/api/v1/external/verifications/cmxit4mfd000bnqe8fofwsnv8/details',
     ])('accepts a key on %s', url => {
       expect(isOpenToApiKey(url)).toBe(true);
     });
@@ -33,6 +34,9 @@ describe('isOpenToApiKey', () => {
       '/api/v1/external/verifications/../workflows/run',
       '/api/v1/external/verifications/%2e%2e/workflows/run',
       '/api/v1/external/verifications/case-1/link/more',
+      '/api/v1/external/verifications/case-1/details/more',
+      '/api/v1/external/verifications/case-1/detailsx',
+      '/api/v1/external/verifications/details/details/details',
       '/api/v1/external/verifications/case-1/event',
       '/api/v1/external/verificationsx',
       '/api/v2/external/verifications',

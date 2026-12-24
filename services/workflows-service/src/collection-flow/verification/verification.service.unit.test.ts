@@ -5,6 +5,7 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 
+import { TooManyDetailsReadsException } from './details-read-limit';
 import { VerificationService } from './verification.service';
 
 const PROJECT_ID = 'project-1';
@@ -60,6 +61,10 @@ const setup = () => {
   };
   const customerService = { getByProjectId: jest.fn().mockResolvedValue({ id: 'customer-1' }) };
   const checksService = { start: jest.fn() };
+  const auditService = {
+    record: jest.fn().mockResolvedValue(undefined),
+    findTimes: jest.fn().mockResolvedValue([]),
+  };
   const service = new VerificationService(
     prismaService as never,
     workflowService as never,
@@ -68,6 +73,7 @@ const setup = () => {
     workflowRuntimeDataRepository as never,
     customerService as never,
     checksService as never,
+    auditService as never,
   );
 
   return {
@@ -78,6 +84,7 @@ const setup = () => {
     workflowDefinitionRepository,
     workflowRuntimeDataRepository,
     checksService,
+    auditService,
   };
 };
 
@@ -516,6 +523,228 @@ describe('VerificationService', () => {
       context.transaction.workflowRuntimeData.findFirst.mockResolvedValue(null);
 
       await expect(context.service.get(CASE_ID, PROJECT_ID)).rejects.toThrow(NotFoundException);
+    });
+  });
+
+  describe('getDetails', () => {
+    const stored = (state: string, context: unknown = {}) => ({
+      id: CASE_ID,
+      state,
+      context,
+      createdAt: new Date('2026-12-11T10:00:00.000Z'),
+      endUser: { correlationId: 'user-42', email: 'anna@example.com' },
+    });
+    const documents = [
+      {
+        id: 'passport~passport',
+        category: 'passport',
+        decision: { status: 'approved' },
+        pages: [{ ballerineFileId: 'file-1', metadata: { side: 'front' } }],
+        properties: { firstName: 'ANNA', lastName: 'ERIKSSON', dateOfBirth: '1974-08-12' },
+      },
+    ];
+
+    it('gives where the verification stands with what it holds about the person', async () => {
+      const context = setup();
+
+      context.transaction.workflowRuntimeData.findFirst.mockResolvedValue(
+        stored('approved', { documents }),
+      );
+
+      await expect(context.service.getDetails(CASE_ID, PROJECT_ID)).resolves.toMatchObject({
+        id: CASE_ID,
+        userId: 'user-42',
+        status: 'approved',
+        email: 'anna@example.com',
+        consent: null,
+        automaticDecision: null,
+        documents: [
+          {
+            type: 'passport',
+            firstName: 'ANNA',
+            lastName: 'ERIKSSON',
+            dateOfBirth: '1974-08-12',
+            decision: { status: 'approved', reason: null },
+          },
+        ],
+      });
+    });
+
+    it('records that the product read it', async () => {
+      const context = setup();
+
+      context.transaction.workflowRuntimeData.findFirst.mockResolvedValue(stored('approved'));
+      await context.service.getDetails(CASE_ID, PROJECT_ID);
+
+      expect(context.auditService.record).toHaveBeenCalledWith([
+        {
+          projectId: PROJECT_ID,
+          verificationId: CASE_ID,
+          action: 'verification.details_read',
+          actor: { type: 'product' },
+        },
+      ]);
+    });
+
+    it('names the API key that read it', async () => {
+      const context = setup();
+
+      context.transaction.workflowRuntimeData.findFirst.mockResolvedValue(stored('approved'));
+      await context.service.getDetails(CASE_ID, PROJECT_ID, { type: 'product', id: 'key-1' });
+
+      expect(context.auditService.record).toHaveBeenCalledWith([
+        expect.objectContaining({ actor: { type: 'product', id: 'key-1' } }),
+      ]);
+    });
+
+    describe('read too often', () => {
+      const NOW = new Date('2026-12-23T12:00:00.000Z');
+      const reads = (count: number, oldestMinutesAgo: number) =>
+        Array.from(
+          { length: count },
+          (_unused, index) =>
+            new Date(NOW.getTime() - ((index + 1) * oldestMinutesAgo * 60_000) / count),
+        );
+
+      beforeEach(() => {
+        jest.useFakeTimers().setSystemTime(NOW);
+      });
+
+      afterEach(() => {
+        jest.useRealTimers();
+      });
+
+      it('counts the reads of this verification in the last hour', async () => {
+        const context = setup();
+
+        context.transaction.workflowRuntimeData.findFirst.mockResolvedValue(stored('approved'));
+        await context.service.getDetails(CASE_ID, PROJECT_ID);
+
+        expect(context.auditService.findTimes).toHaveBeenCalledWith({
+          projectId: PROJECT_ID,
+          verificationId: CASE_ID,
+          action: 'verification.details_read',
+          since: new Date('2026-12-23T11:00:00.000Z'),
+          take: 60,
+        });
+      });
+
+      it('still gives the sixtieth read within an hour', async () => {
+        const context = setup();
+
+        context.transaction.workflowRuntimeData.findFirst.mockResolvedValue(stored('approved'));
+        context.auditService.findTimes.mockResolvedValue(reads(59, 30));
+
+        await expect(context.service.getDetails(CASE_ID, PROJECT_ID)).resolves.toMatchObject({
+          id: CASE_ID,
+        });
+        expect(context.auditService.record).toHaveBeenCalledTimes(1);
+      });
+
+      it('refuses the next one, says when to come back, and records nothing', async () => {
+        const context = setup();
+
+        context.transaction.workflowRuntimeData.findFirst.mockResolvedValue(
+          stored('approved', { documents }),
+        );
+        // The oldest of the sixty was 45 minutes ago: it leaves the hour in 15 minutes.
+        context.auditService.findTimes.mockResolvedValue(reads(60, 45));
+
+        const refusal = await context.service.getDetails(CASE_ID, PROJECT_ID).catch(error => error);
+
+        expect(refusal).toBeInstanceOf(TooManyDetailsReadsException);
+        expect(refusal.getStatus()).toBe(429);
+        expect(refusal.retryAfterSeconds).toBe(15 * 60);
+        expect(JSON.stringify(refusal.getResponse())).not.toContain('ERIKSSON');
+        expect(context.auditService.record).not.toHaveBeenCalled();
+      });
+
+      it('does not count for a verification the key cannot see', async () => {
+        const context = setup();
+
+        context.transaction.workflowRuntimeData.findFirst.mockResolvedValue(null);
+
+        await expect(context.service.getDetails(CASE_ID, PROJECT_ID)).rejects.toThrow(
+          NotFoundException,
+        );
+        expect(context.auditService.findTimes).not.toHaveBeenCalled();
+      });
+
+      it('gives nothing out when the reads cannot be counted', async () => {
+        const context = setup();
+
+        context.transaction.workflowRuntimeData.findFirst.mockResolvedValue(stored('approved'));
+        context.auditService.findTimes.mockRejectedValue(new Error('no database'));
+
+        await expect(context.service.getDetails(CASE_ID, PROJECT_ID)).rejects.toThrow(
+          'no database',
+        );
+        expect(context.auditService.record).not.toHaveBeenCalled();
+      });
+    });
+
+    it('gives nothing out when the read cannot be recorded', async () => {
+      const context = setup();
+
+      context.transaction.workflowRuntimeData.findFirst.mockResolvedValue(
+        stored('approved', { documents }),
+      );
+      context.auditService.record.mockRejectedValue(new Error('no database'));
+
+      await expect(context.service.getDetails(CASE_ID, PROJECT_ID)).rejects.toThrow('no database');
+    });
+
+    it('does not know a case of another workflow or project, and records nothing', async () => {
+      const context = setup();
+
+      context.transaction.workflowRuntimeData.findFirst.mockResolvedValue(null);
+
+      await expect(context.service.getDetails(CASE_ID, PROJECT_ID)).rejects.toThrow(
+        NotFoundException,
+      );
+      expect(context.auditService.record).not.toHaveBeenCalled();
+    });
+
+    it('looks in the project of the key only, and at verifications only', async () => {
+      const context = setup();
+
+      context.transaction.workflowRuntimeData.findFirst.mockResolvedValue(stored('approved'));
+      await context.service.getDetails(CASE_ID, PROJECT_ID);
+
+      expect(context.transaction.workflowRuntimeData.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: CASE_ID, projectId: PROJECT_ID, workflowDefinition: { name: 'kyc_link' } },
+        }),
+      );
+    });
+
+    it.each([undefined, null, ''])('finds nothing for a key without a project (%p)', async none => {
+      const context = setup();
+
+      context.transaction.workflowRuntimeData.findFirst.mockResolvedValue(
+        stored('approved', { documents }),
+      );
+
+      await expect(context.service.getDetails(CASE_ID, none as never)).rejects.toThrow(
+        NotFoundException,
+      );
+      await expect(context.service.get(CASE_ID, none as never)).rejects.toThrow(NotFoundException);
+      expect(context.transaction.workflowRuntimeData.findFirst).not.toHaveBeenCalled();
+      expect(context.auditService.record).not.toHaveBeenCalled();
+    });
+
+    it('leaves the status request without the data about the person', async () => {
+      const context = setup();
+
+      context.transaction.workflowRuntimeData.findFirst.mockResolvedValue(
+        stored('approved', { documents }),
+      );
+
+      const verification = JSON.stringify(await context.service.get(CASE_ID, PROJECT_ID));
+
+      expect(verification).not.toContain('ERIKSSON');
+      expect(verification).not.toContain('anna@example.com');
+      expect(context.auditService.record).not.toHaveBeenCalled();
     });
   });
 

@@ -21,12 +21,25 @@ import { WorkflowDefinitionRepository } from '@/workflow-defintion/workflow-defi
 import { WorkflowRuntimeDataRepository } from '@/workflow/workflow-runtime-data.repository';
 import { WorkflowService } from '@/workflow/workflow.service';
 
+import {
+  ActorType,
+  AuditAction,
+  type IActor,
+  VerificationAuditService,
+} from './audit/verification-audit.service';
 import { VerificationChecksService } from './checks/verification-checks.service';
 import { getConsent, withConsent } from './consent';
+import {
+  DETAILS_READ_LIMIT,
+  DETAILS_READ_WINDOW_MS,
+  getRetryAfterSeconds,
+  TooManyDetailsReadsException,
+} from './details-read-limit';
 import { getRetakes } from './notifications/verification-notification';
 import { isAwaitingRetake } from '../submitted-documents';
 import { getReturnUrlAllowList, toAllowedReturnUrl } from './return-url';
 import { isCompleteSubmission } from './submitted-verification';
+import { toVerificationDetails } from './verification-details';
 import {
   AWAITING_USER_STATES,
   DEFAULT_LINK_TTL_MINUTES,
@@ -117,6 +130,7 @@ export class VerificationService {
     private readonly workflowRuntimeDataRepository: WorkflowRuntimeDataRepository,
     private readonly customerService: CustomerService,
     private readonly checksService: VerificationChecksService,
+    private readonly auditService: VerificationAuditService,
   ) {}
 
   /**
@@ -283,7 +297,55 @@ export class VerificationService {
   }
 
   async get(id: string, projectId: TProjectId) {
+    return await this.toSummary(
+      await this.findVerification(id, projectId, this.prismaService),
+      projectId,
+    );
+  }
+
+  /**
+   * Where a verification stands, and what it holds about the person: their consent, what was
+   * read from their document, what was decided and what the checks found. For the product's
+   * backend, which is recorded as having read it, with the API key it used.
+   *
+   * One verification is given out a limited number of times an hour (see details-read-limit.ts).
+   * The reads are counted in the audit log itself, so the count holds across restarts and
+   * instances. Counting and recording are two steps, so requests that arrive at the same moment
+   * can pass together and go over the limit by as many: it stops a server that asks in a loop,
+   * and is not an exact quota.
+   */
+  async getDetails(id: string, projectId: TProjectId, actor: IActor = { type: ActorType.PRODUCT }) {
     const verification = await this.findVerification(id, projectId, this.prismaService);
+    const retryAfterSeconds = getRetryAfterSeconds(
+      await this.auditService.findTimes({
+        projectId,
+        verificationId: id,
+        action: AuditAction.DETAILS_READ,
+        since: new Date(Date.now() - DETAILS_READ_WINDOW_MS),
+        take: DETAILS_READ_LIMIT,
+      }),
+    );
+
+    // Refused reads are not recorded: they give nothing out, and would fill the log all the same.
+    if (retryAfterSeconds) throw new TooManyDetailsReadsException(retryAfterSeconds);
+
+    // Recorded first: data about a person that cannot be recorded as read is not given out.
+    await this.auditService.record([
+      { projectId, verificationId: id, action: AuditAction.DETAILS_READ, actor },
+    ]);
+
+    return {
+      ...(await this.toSummary(verification, projectId)),
+      email: verification.endUser?.email ?? null,
+      ...toVerificationDetails(verification.context),
+    };
+  }
+
+  private async toSummary(
+    verification: Awaited<ReturnType<VerificationService['findVerification']>>,
+    projectId: TProjectId,
+  ) {
+    const { id } = verification;
     const [link, used] = await Promise.all([
       this.prismaService.workflowRuntimeDataToken.findFirst({
         where: {
@@ -516,6 +578,9 @@ export class VerificationService {
     projectId: TProjectId,
     transaction: PrismaTransaction | PrismaService,
   ) {
+    // Without a project there is nothing to look in: an empty filter would look everywhere.
+    if (!projectId) throw new NotFoundException('Verification not found');
+
     const verification = await transaction.workflowRuntimeData.findFirst({
       where: { id, projectId, workflowDefinition: { name: KYC_LINK_WORKFLOW_NAME } },
       select: {
@@ -523,7 +588,7 @@ export class VerificationService {
         state: true,
         context: true,
         createdAt: true,
-        endUser: { select: { correlationId: true } },
+        endUser: { select: { correlationId: true, email: true } },
       },
     });
 

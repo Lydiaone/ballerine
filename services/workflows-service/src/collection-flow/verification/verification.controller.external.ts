@@ -2,14 +2,22 @@ import * as common from '@nestjs/common';
 import * as swagger from '@nestjs/swagger';
 import type { Response } from 'express';
 
+import { CurrentApiKeyId } from '@/common/decorators/current-api-key-id.decorator';
 import { CurrentProject } from '@/common/decorators/current-project.decorator';
 import { UseCustomerAuthGuard } from '@/common/decorators/use-customer-auth-guard.decorator';
 import type { TProjectId } from '@/types';
 
-import { ActorType } from './audit/verification-audit.service';
+import { ActorType, type IActor } from './audit/verification-audit.service';
 import { CreateVerificationDto, LinkOptionsDto, UserIdQueryDto } from './create-verification.dto';
+import { TooManyDetailsReadsException } from './details-read-limit';
 import { VerificationErasureService } from './erasure/verification-erasure.service';
 import { VerificationService } from './verification.service';
+
+/** The product's backend, as the audit log names it: by the API key it used. */
+const toProductActor = (apiKeyId: string | undefined): IActor => ({
+  type: ActorType.PRODUCT,
+  ...(apiKeyId && { id: apiKeyId }),
+});
 
 /**
  * What a product's backend calls, with its API key, to verify one of its users: create a
@@ -63,6 +71,37 @@ export class VerificationControllerExternal {
   @swagger.ApiNotFoundResponse()
   async get(@common.Param('id') id: string, @CurrentProject() projectId: TProjectId) {
     return await this.verificationService.get(id, projectId);
+  }
+
+  @common.Get(':id/details')
+  @UseCustomerAuthGuard()
+  // Data about a person: nothing between here and the product's server keeps a copy.
+  @common.Header('Cache-Control', 'no-store')
+  @swagger.ApiOperation({
+    summary:
+      'Where the verification stands and what it holds about the person: the name, date of birth and document data read from their document, their consent, what was decided and what the checks found, with the fields a reviewer corrected named. Without the photos. The document is read after it is handed in: until then, and for photos the checks have not seen yet, the values and checks are null. Only an approved verification says the data belongs to the person who handed it in. Each read that is given out is recorded in the audit log with the API key that made it; one verification is given out about 60 times an hour, after which the answer is 429.',
+  })
+  @swagger.ApiOkResponse({ description: 'The verification with the data about the person.' })
+  @swagger.ApiNotFoundResponse({ description: 'No such verification, or it was deleted.' })
+  @swagger.ApiTooManyRequestsResponse({
+    description:
+      'This verification was read 60 times within an hour. Retry-After says in how many seconds the next read is allowed.',
+  })
+  async getDetails(
+    @common.Param('id') id: string,
+    @CurrentProject() projectId: TProjectId,
+    @CurrentApiKeyId() apiKeyId: string | undefined,
+    @common.Res({ passthrough: true }) response: Response,
+  ) {
+    try {
+      return await this.verificationService.getDetails(id, projectId, toProductActor(apiKeyId));
+    } catch (error) {
+      if (error instanceof TooManyDetailsReadsException) {
+        response.setHeader('Retry-After', String(error.retryAfterSeconds));
+      }
+
+      throw error;
+    }
   }
 
   @common.Post(':id/link')

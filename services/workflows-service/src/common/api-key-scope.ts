@@ -14,7 +14,8 @@ export const isLegacyIntegrationApiEnabled = () =>
 
 // Spelled out, so nothing that only starts like the verification API passes: no "..", no
 // encoded characters, no further segments.
-const VERIFICATION_API = /^\/api\/v1\/external\/verifications(\/[A-Za-z0-9_-]{1,64}(\/link)?)?\/?$/;
+const VERIFICATION_API =
+  /^\/api\/v1\/external\/verifications(\/[A-Za-z0-9_-]{1,64}(\/(link|details))?)?\/?$/;
 
 /** Whether an API key counts for a request to this address (path and query, as received). */
 export const isOpenToApiKey = (originalUrl: string) =>

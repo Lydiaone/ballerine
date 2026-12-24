@@ -2,6 +2,7 @@ import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { toVerificationDetails } from '../verification-details';
 import { VerificationChecksService } from './verification-checks.service';
 import {
   type IDocumentReading,
@@ -423,6 +424,102 @@ describe('VerificationChecksService', () => {
       expect(decided(context)).toMatchObject({
         documents: [{ status: 'approved', comment: 'Decided automatically' }],
         automatic: { outcome: 'approve', reasons: [], retakes: 0 },
+      });
+    });
+
+    it("stores a case as the product's backend then reads it", async () => {
+      process.env.KYC_AUTOMATIC_APPROVAL = 'on';
+
+      const context = await setup();
+
+      await context.service.run(CASE_ID, PROJECT_ID);
+
+      expect(toVerificationDetails(context.sent().merged())).toEqual({
+        consent: null,
+        automaticDecision: { outcome: 'approve', reasons: [], decidedAt: expect.any(String) },
+        documents: [
+          {
+            type: 'document',
+            firstName: 'ANNA MARIA',
+            lastName: 'ERIKSSON',
+            documentNumber: 'L898902C3',
+            dateOfBirth: '1974-08-12',
+            expirationDate: '2032-04-15',
+            nationality: 'UTO',
+            issuingCountry: 'UTO',
+            sex: 'F',
+            correctedByReviewer: [],
+            decision: { status: 'approved', reason: null },
+            checks: {
+              checkedAt: expect.any(String),
+              readFrom: 'mrz',
+              machineReadableZoneValid: true,
+              findings: [],
+              face: { result: 'match', similarity: 0.71, calibrated: true },
+            },
+          },
+        ],
+      });
+    });
+
+    it("tells the product's backend which values a reviewer changed afterwards", async () => {
+      const context = await setup();
+
+      await context.service.run(CASE_ID, PROJECT_ID);
+
+      const stored = context.sent().merged();
+      const [document, ...others] = stored.documents;
+      const edited = {
+        ...stored,
+        documents: [
+          { ...document, properties: { ...document.properties, lastName: 'Eriksson' } },
+          ...others,
+        ],
+      };
+
+      expect(toVerificationDetails(edited).documents[0]).toMatchObject({
+        lastName: 'Eriksson',
+        correctedByReviewer: ['lastName'],
+      });
+    });
+
+    it('takes every value for typed in by a reviewer when the checks did not run', async () => {
+      const context = await setup();
+
+      context.client.isConfigured.mockReturnValue(false);
+      await context.service.run(CASE_ID, PROJECT_ID);
+
+      const stored = context.sent().merged();
+      const [document, ...others] = stored.documents;
+
+      expect(stored.pluginsOutput.identityChecks.documents[0].readValues).toEqual({});
+      expect(toVerificationDetails(stored).documents[0]?.correctedByReviewer).toEqual([]);
+      expect(
+        toVerificationDetails({
+          ...stored,
+          documents: [
+            { ...document, properties: { ...document.properties, firstName: 'Anna' } },
+            ...others,
+          ],
+        }).documents[0]?.correctedByReviewer,
+      ).toEqual(['firstName']);
+    });
+
+    it("gives the product's backend the reason of a rejection as stored", async () => {
+      const context = await setup();
+
+      context.client.readDocument.mockResolvedValue(expired);
+      await context.service.run(CASE_ID, PROJECT_ID);
+
+      const details = toVerificationDetails(context.sent().merged());
+
+      expect(details.automaticDecision).toMatchObject({
+        outcome: 'reject',
+        reasons: [{ code: 'document-expired', description: 'The document has expired' }],
+      });
+      expect(details.documents[0]).toMatchObject({
+        decision: { status: 'rejected', reason: 'The document has expired' },
+        checks: { findings: [{ code: 'document-expired' }] },
       });
     });
 
@@ -1146,6 +1243,26 @@ describe('VerificationChecksService', () => {
       ]);
       // Nothing on record says what was read, so nothing is claimed about it.
       expect(stored.pluginsOutput.identityChecks.documents[0]).not.toHaveProperty('readValues');
+    });
+
+    it('keeps what was read from it when the comparison cannot run either', async () => {
+      const context = await setup({ context: approved('file-selfie-2') });
+
+      context.client.isConfigured.mockReturnValue(false);
+      await context.service.run(CASE_ID, PROJECT_ID);
+
+      const stored = context.sent().merged();
+      const [passport, card] = stored.pluginsOutput.identityChecks.documents;
+
+      // The passport's values were read once and are still there; the card never had any.
+      expect(passport).toMatchObject({
+        documentId: 'passport~passport',
+        readValues: { lastName: 'ERIKSEN' },
+      });
+      expect(card).toMatchObject({ documentId: 'id_card~id_card', readValues: {} });
+      expect(
+        toVerificationDetails(stored).documents.map(document => document.correctedByReviewer),
+      ).toEqual([['lastName'], []]);
     });
 
     it('compares its portrait again once the selfie was replaced', async () => {

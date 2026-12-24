@@ -163,7 +163,7 @@ export class CollectionFlowController {
     // read. Outside the KYB flow it is limited to the documents the user uploaded, and the case's
     // list of documents is stored as worked out here, not merged field by field. The case stays
     // locked from reading its documents until the new list is stored.
-    return await this.prismaService.$transaction(async transaction => {
+    await this.prismaService.$transaction(async transaction => {
       const lockedCase = await this.workflowRuntimeDataRepository.findByIdAndLock(
         tokenScope.workflowRuntimeDataId,
         {},
@@ -177,7 +177,7 @@ export class CollectionFlowController {
         transaction,
       );
 
-      return await this.workflowService.event(
+      await this.workflowService.event(
         {
           id: tokenScope.workflowRuntimeDataId,
           name: BUILT_IN_EVENT.DEEP_MERGE_CONTEXT,
@@ -191,6 +191,11 @@ export class CollectionFlowController {
         transaction,
       );
     }, defaultPrismaTransactionOptions);
+
+    // The event's result is the whole case: what was read from the person's documents, what the
+    // checks found, a reviewer's notes. None of it is for whoever holds the link, and the page
+    // needs none of it.
+    return {};
   }
 
   @UseKybCollectionFlowGuard()

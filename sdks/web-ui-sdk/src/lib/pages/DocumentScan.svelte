@@ -198,7 +198,7 @@
 
     // Sharpness needs more pixels than the other checks, so measure it only when it is used.
     let frameSharpness = 0;
-    if (edgeCount >= SCAN_THRESHOLDS.minEdges) {
+    if (edgeCount >= SCAN_THRESHOLDS.minEdgesToKeep) {
       const sharpnessImage = grayFrom(
         sharpnessCanvas,
         Math.min(frameCanvas.width, SHARPNESS_IMAGE_WIDTH),

@@ -170,14 +170,59 @@ describe('advanceScan', () => {
     expect(state.phase).toBe('captured');
   });
 
-  it('restarts the hold when the document moves', () => {
+  it('restarts the hold when the document keeps moving', () => {
     let state = run(createScanState(), every100ms(0, 6));
-    state = advanceScan(state, good(600, { motion: 30 }));
+    state = run(state, every100ms(600, 4, { motion: 30 }));
     expect(state.phase).toBe('searching');
     expect(state.progress).toBe(0);
-    state = run(state, every100ms(700, 8));
+    state = run(state, every100ms(1000, 8));
     expect(state.phase).toBe('holding');
-    expect(advanceScan(state, good(1500)).phase).toBe('captured');
+    expect(advanceScan(state, good(1800)).phase).toBe('captured');
+  });
+
+  it('waits through a short shake, a lost edge or a focus dip, without counting it', () => {
+    let state = run(createScanState(), every100ms(0, 4));
+    expect(state.progress).toBeCloseTo(0.375);
+    for (const [time, glitch] of [
+      [400, { motion: 30 }],
+      [500, { edgeCount: 1 }],
+      [600, { sharpness: 20 }],
+    ] as const) {
+      state = advanceScan(state, good(time, glitch));
+      expect(state.phase).toBe('holding');
+      expect(state.documentDetected).toBe(true);
+      expect(state.isBestFrame).toBe(false);
+      expect(state.progress).toBeCloseTo(0.375);
+      state = advanceScan(state, good(time + 50));
+    }
+    // Only time between two good frames counts: still the 300 ms from before the glitches.
+    expect(state.progress).toBeCloseTo(0.375);
+    expect(state.hint).toBeNull();
+    state = run(state, every100ms(750, 4));
+    expect(state.phase).toBe('holding');
+    expect(advanceScan(state, good(1150)).phase).toBe('captured');
+  });
+
+  it('keeps a hold looser than it starts one', () => {
+    let state = run(createScanState(), every100ms(0, 3));
+    // Enough to keep the hold, not to start one.
+    const loose = { motion: 8, edgeCount: 2, sharpness: 70 };
+    state = run(state, every100ms(300, 6, loose));
+    expect(state.phase).toBe('captured');
+    const fresh = advanceScan(createScanState(), good(0, loose));
+    expect(fresh.phase).toBe('searching');
+  });
+
+  it('starts a hold only with the document framed, but does not flicker when an edge is lost', () => {
+    let state = advanceScan(createScanState(), good(0, { motion: 20 }));
+    expect(state.documentDetected).toBe(true);
+    state = advanceScan(state, good(100, { motion: 20, edgeCount: 2 }));
+    expect(state.documentDetected).toBe(true);
+    state = advanceScan(state, good(200, { edgeCount: 2 }));
+    expect(state.phase).toBe('searching');
+    expect(state.hint).toBe('no-document');
+    expect(state.documentDetected).toBe(true);
+    expect(advanceScan(createScanState(), good(0, { edgeCount: 2 })).documentDetected).toBe(false);
   });
 
   it('waits for focus to settle instead of capturing a soft frame', () => {
@@ -219,8 +264,9 @@ describe('advanceScan', () => {
 
   it('does not reuse the best frame of an interrupted hold', () => {
     let state = advanceScan(createScanState(), good(0, { sharpness: 100 }));
-    state = advanceScan(state, good(100, { edgeCount: 0 }));
-    state = advanceScan(state, good(200, { sharpness: 90 }));
+    state = run(state, every100ms(100, 4, { edgeCount: 0 }));
+    expect(state.phase).toBe('searching');
+    state = advanceScan(state, good(500, { sharpness: 90 }));
     expect(state.isBestFrame).toBe(true);
     expect(state.bestSharpness).toBe(90);
   });

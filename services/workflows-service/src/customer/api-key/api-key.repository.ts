@@ -24,6 +24,8 @@ export class ApiKeyRepository {
       where: {
         hashedKey,
         deletedAt: null,
+        // A key made to expire is no key afterwards.
+        OR: [{ validUntil: null }, { validUntil: { gt: new Date() } }],
       },
     });
   }

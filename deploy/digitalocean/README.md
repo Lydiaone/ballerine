@@ -85,7 +85,8 @@ secrets, not data.
    as the deploy user with a GitHub token that can only read packages:
    `sudo -u deploy docker login ghcr.io -u <github user>`.
 
-7. **Deploy a release** (next section), then add the first reviewers (the section after it).
+7. **Deploy a release** (next section). Then set up the product once, and add the first
+   reviewers (see "The product's setup" and "Reviewer accounts").
 
 8. **Set up the pipeline's access**, so later releases deploy themselves:
    - Make an SSH key pair for the pipeline, and set its public half as Terraform's
@@ -142,6 +143,34 @@ sudo -u deploy /opt/kyc/bin/deploy.sh rollback
 **Database migrations aren't rolled back.** They run when the backend starts. Write each one so
 the release before it still works with the database: add columns and tables in one release,
 and stop using old ones before dropping them in a later one.
+
+## The product's setup
+
+A new database has no product, no verification workflow and no API key. Make them once per
+environment, with the backend's own command (never with the demo seed, which makes accounts with
+known passwords):
+
+```sh
+sudo -u deploy docker exec -it kyc-backend-1 node dist/scripts/kyc-setup.js init --name "Example App" --webhook-url https://api.example.com/kyc/results
+```
+
+It prints the product's API key and the secret its results are signed with, once. Put them
+straight into the product server's own secret settings. Results are posted to the webhook address
+as `verification.status_changed` messages, with an `X-Verification-Signature` header of the form
+`t=<seconds>,v1=<hex>`: the HMAC-SHA256 of `<seconds>.<body>` with that secret. The product
+should check it over the body's raw bytes, and refuse messages older than a few minutes. Each
+message has an `X-Verification-Event-Id`: a message with an id the product has already taken is a
+retry or a replay, so it should answer it with 2xx without acting on it again. Failed messages are
+retried for about a day, so the product keeps the ids it has taken for at least two days.
+[local/receiver.mjs](local/receiver.mjs) is a short example of all three.
+
+`show` prints the setup without secrets, with the id of each API key: the audit log names a key
+by that id. `webhook <address>`, `new-api-key` and `new-signing-secret` change one thing each;
+the old key or secret stops working at once.
+
+The keys `kyc-setup.js` makes have no end. A key that was given one (`validUntil` in the
+`ApiKey` table) is refused from that moment on, like a key that does not exist; `show` says
+which keys have ended.
 
 ## Reviewer accounts
 

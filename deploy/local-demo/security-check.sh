@@ -351,6 +351,7 @@ expect "a photo declared as a web page is taken" 201 "$(upload "$token_a" "$user
 check "and stored as the photo it is" test "$(sql "select \"mimeType\" from \"File\" where id = '$(stored_file "$token_a")'")" = image/png
 expect "A can list the uploaded document" 200 "$(send_list "$token_a" "$(listing "$(document passport front="$file_a")")")"
 expect "sending the list again is accepted" 200 "$(send_list "$token_a" "$(listing "$(document passport front="$file_a")")")"
+check "and the answer holds nothing of the case" test "$(cat "$WORK/body")" = '{}'
 check "the case holds the document once" test "$(document_count "$case_a")" = 1
 check "A's case still waits for A" test "$(case_state "$case_a")" = awaiting_capture
 
@@ -520,11 +521,15 @@ echo
 echo "A reviewer asks for a new photo"
 expect "the reviewer cannot rewrite what the checks found" 200 "$(review PATCH "/workflows/$case_a/documents/passport~passport" '{"document":{"decision":{"status":"approved"},"pages":[],"properties":{"automaticChecks":"Nothing found","isFaceMatching":true,"firstName":"Check"}}}')"
 check "the correction of a field is stored" test "$(case_document "$case_a" passport~passport 'properties,firstName')" = Check
+expect "the product's server is given the corrected value" 200 "$(verifications GET "/$case_a/details")"
+check "and told which field a reviewer typed in" grep -q '"firstName":"Check".*"correctedByReviewer":\["firstName"\]' "$WORK/body"
 check "the checks' finding stands" test "$(case_document "$case_a" passport~passport 'properties,automaticChecks')" = 'A photo could not be used'
 check "no decision came with it" test -z "$(case_document "$case_a" passport~passport 'decision,status')"
 check "and the photos are still there" test "$(case_document "$case_a" passport~passport 'pages,0,ballerineFileId')" = "$file_a"
 expect "a script address is not taken as a field" 400 "$(review PATCH "/workflows/$case_a/documents/passport~passport" '{"document":{"properties":{"lastName":"javascript:alert(1)"}}}')"
 expect "nor one with a tab inside, which a browser reads the same" 400 "$(review PATCH "/workflows/$case_a/documents/passport~passport" '{"document":{"properties":{"lastName":"java\tscript:alert(1)"}}}')"
+expect "a document cannot be marked as revised, which is neither a decision nor a request for a photo" 400 "$(decide "$case_a" passport~passport revised)"
+check "which leaves it undecided" test -z "$(case_document "$case_a" passport~passport 'decision,status')"
 expect "the reviewer approves the passport" 200 "$(decide "$case_a" passport~passport approve)"
 check "the case stays in review until every document is decided" test "$(case_state "$case_a")" = manual_review
 expect "and asks for a new photo of the ID card" 200 "$(decide "$case_a" id_card~id_card revision)"
@@ -539,6 +544,8 @@ verifications GET "/$case_a" >/dev/null
 check "the product can read the same" grep -Fq '"retake":[{"document":"id_card","reason":"Blurry image"}]' "$WORK/body"
 expect "A cannot hand in with the old photo of the ID card still in place" 400 "$(hand_in "$token_a2")"
 expect "A sends the same photos again" 200 "$(send_list "$token_a2" "$(listing "$passport_a" "$(document id_card front="$card_a")")")"
+# By now the case holds what the checks found and what a reviewer typed in.
+check "and is told nothing of what the case holds by now" test "$(cat "$WORK/body")" = '{}'
 check "which does not clear the request for a new photo" test "$(case_document "$case_a" id_card~id_card 'decision,status')" = revision
 expect "so A still cannot hand in" 400 "$(hand_in "$token_a2")"
 check "which leaves the link open" test "$(link_state "$token_a2")" = open

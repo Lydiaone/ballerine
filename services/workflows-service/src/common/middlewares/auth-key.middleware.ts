@@ -38,6 +38,8 @@ export class AuthKeyMiddleware implements NestMiddleware {
         customer: restOfCustomerProperties,
         projectIds: projects?.map(project => project.id),
         type: 'customer',
+        // Which key it was, for the record of what the product's backend read or deleted.
+        apiKeyId: dbApiKey.id,
       };
     }
 

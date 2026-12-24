@@ -26,6 +26,8 @@ export type AuthenticatedEntity = {
   user?: Partial<User>;
   customer?: Partial<Customer>;
   type: 'user' | 'customer' | 'admin';
+  /** For a customer: the id of the API key the request came with. */
+  apiKeyId?: string;
 };
 export type AuthenticatedEntityWithProjects = AuthenticatedEntity & { projectIds: TProjectIds };
 

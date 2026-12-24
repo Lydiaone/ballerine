@@ -10,6 +10,8 @@ declare global {
       customer?: Partial<Customer>;
       type: 'user' | 'customer' | 'admin';
       projectIds: string[] | null;
+      /** For a customer: the id of the API key the request came with. */
+      apiKeyId?: string;
     }
 
     interface Request {

@@ -404,7 +404,12 @@ your contracts.
 
 ## Before going live
 
+- [ ] The local rehearsal (below) has passed, and a person has completed verifications in it on
+      a phone and in a browser.
 - [ ] Staging runs the release that goes to production, and has passed the smoke check.
+- [ ] On staging, Caddy's log (`docker logs kyc-web-1`) shows the real addresses of outside
+      clients as `remote_ip`, not Docker's 172.31.240.1. The allow lists and the backend's
+      sign-in limits depend on it.
 - [ ] A restore from staging's backup has been tested with `restore-check.sh`.
 - [ ] The offline record holds `FILE_ENCRYPTION_KEYS` for each environment, and
       `backup-private.pem`. Two people know where they are.
@@ -421,6 +426,35 @@ your contracts.
       to your office and server addresses, if those are fixed.
 - [ ] Production's GitHub environment has required reviewers.
 - [ ] The repository is private. It holds the system's design and security checks.
+
+## Local rehearsal
+
+[local/rehearse.sh](local/rehearse.sh) runs this setup on a developer machine: the same images,
+compose file and `deploy.sh`. A local PostgreSQL 17, an S3 server over HTTPS (Versity Gateway)
+and a receiver for the signed results stand in for DigitalOcean and the product. It downloads
+nothing: the images it needs are listed at the top of the script, and it also needs openssl,
+curl and python3. Its data and secrets are kept in `~/.cache/kyc-rehearsal`.
+
+```sh
+deploy/digitalocean/local/rehearse.sh up
+deploy/digitalocean/local/rehearse.sh reviewer you@example.com Your Name
+deploy/digitalocean/local/rehearse.sh link
+deploy/digitalocean/local/rehearse.sh details <verification id>
+deploy/digitalocean/local/rehearse.sh results
+deploy/digitalocean/local/rehearse.sh checks
+deploy/digitalocean/local/rehearse.sh security
+deploy/digitalocean/local/rehearse.sh backup
+```
+
+The verification page is on the machine's network address, so a phone on the same network can
+open the links (`KYC_ADDRESS=<address>` picks another address). The Back Office is at
+https://backoffice.localhost, on that machine only.
+
+Stopping it deletes all its data and secrets:
+
+```sh
+deploy/digitalocean/local/rehearse.sh down
+```
 
 ## Known limits
 

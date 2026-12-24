@@ -15,6 +15,8 @@ import {
   baseFilterBusinessSelect,
   baseFilterDefinitionSelect,
   baseFilterEndUserSelect,
+  buildIdentityVerificationsFilterQuery,
+  IDENTITY_VERIFICATIONS_FILTER_NAME,
 } from './filters';
 import {
   businessIds,
@@ -866,26 +868,9 @@ async function seed() {
   await client.workflowDefinition.create({ data: buildKycLinkWorkflowDefinition(project1.id) });
 
   await createFilter(
-    'Identity verifications',
+    IDENTITY_VERIFICATIONS_FILTER_NAME,
     'individuals',
-    {
-      select: {
-        id: true,
-        status: true,
-        assigneeId: true,
-        context: true,
-        createdAt: true,
-        state: true,
-        tags: true,
-        ...baseFilterDefinitionSelect,
-        ...baseFilterEndUserSelect,
-        ...baseFilterAssigneeSelect,
-      },
-      where: {
-        workflowDefinitionId: { in: [KYC_LINK_WORKFLOW_ID] },
-        endUserId: { not: null },
-      },
-    },
+    buildIdentityVerificationsFilterQuery(KYC_LINK_WORKFLOW_ID),
     project1.id,
   );
 

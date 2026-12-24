@@ -73,3 +73,25 @@ export const baseFilterAssigneeSelect = {
     },
   },
 } as const;
+
+/** The Back Office's list of identity verifications: cases of the verification workflow. */
+export const IDENTITY_VERIFICATIONS_FILTER_NAME = 'Identity verifications';
+
+export const buildIdentityVerificationsFilterQuery = (workflowDefinitionId: string) => ({
+  select: {
+    id: true,
+    status: true,
+    assigneeId: true,
+    context: true,
+    createdAt: true,
+    state: true,
+    tags: true,
+    ...baseFilterDefinitionSelect,
+    ...baseFilterEndUserSelect,
+    ...baseFilterAssigneeSelect,
+  },
+  where: {
+    workflowDefinitionId: { in: [workflowDefinitionId] },
+    endUserId: { not: null },
+  },
+});

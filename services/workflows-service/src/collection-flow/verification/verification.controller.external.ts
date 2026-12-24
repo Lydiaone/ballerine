@@ -134,8 +134,12 @@ export class VerificationControllerExternal {
   @swagger.ApiServiceUnavailableResponse({
     description: 'The photos could not all be deleted, and nothing else was. Try again later.',
   })
-  async delete(@common.Param('id') id: string, @CurrentProject() projectId: TProjectId) {
-    await this.erasureService.eraseVerification(id, projectId, { type: ActorType.PRODUCT });
+  async delete(
+    @common.Param('id') id: string,
+    @CurrentProject() projectId: TProjectId,
+    @CurrentApiKeyId() apiKeyId: string | undefined,
+  ) {
+    await this.erasureService.eraseVerification(id, projectId, toProductActor(apiKeyId));
   }
 
   @common.Delete()
@@ -150,9 +154,11 @@ export class VerificationControllerExternal {
   @swagger.ApiServiceUnavailableResponse({
     description: 'The photos could not all be deleted. Try again later.',
   })
-  async deleteUser(@common.Query() query: UserIdQueryDto, @CurrentProject() projectId: TProjectId) {
-    return await this.erasureService.eraseUser(query.userId, projectId, {
-      type: ActorType.PRODUCT,
-    });
+  async deleteUser(
+    @common.Query() query: UserIdQueryDto,
+    @CurrentProject() projectId: TProjectId,
+    @CurrentApiKeyId() apiKeyId: string | undefined,
+  ) {
+    return await this.erasureService.eraseUser(query.userId, projectId, toProductActor(apiKeyId));
   }
 }

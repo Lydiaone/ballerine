@@ -20,7 +20,7 @@ Outside the droplet, all private to the environment:
 - **Spaces bucket for photos.** The backend encrypts every photo before storing it. Versioned, so a deleted or overwritten photo can be recovered for 30 days.
 - **Spaces bucket for database backups.** Encrypted dumps, kept 35 days.
 
-The three addresses each pass on only their own part of the API ([Caddyfile](Caddyfile)):
+The three addresses each pass on only their own part of the API ([Caddyfile.sites](Caddyfile.sites)):
 
 | Address | Serves | API paths passed on |
 | --- | --- | --- |
@@ -100,9 +100,120 @@ secrets, not data.
      `production` required reviewers, and limit both to deployments from the `dev` branch.
    - A DigitalOcean token can't be limited to one firewall. Keep production in its own
      DigitalOcean team, so staging's token can't change production's firewall.
-   - Disable upstream Ballerine's workflows in this repository (Actions > each workflow >
-     Disable workflow): several run on pushes to `dev`, publish their own images under your
-     account, and target infrastructure you don't own. Keep only `KYC release`.
+   - Set the repository variables `KYC_STAGING` and `KYC_PRODUCTION` to `on`: until then the
+     pipeline only tests and builds the images, and deploys nowhere.
+   - Upstream Ballerine's own workflows are not in this repository any more: several ran on
+     pushes to `dev`, published their own images under your account, and targeted
+     infrastructure you don't own. When you merge from upstream, leave them deleted
+     (`git rm` the ones the merge brings back or reports as changed), and keep only
+     `kyc-release.yml`.
+
+### A droplet made by hand
+
+Without Terraform, step 1 is done in the DigitalOcean panel. Everything in one region and one
+VPC; steps 2 to 8 stay as they are, with the values read from the panel instead of
+`terraform output`.
+
+1. **The droplet's first-boot setup.** [bin/render-user-data.sh](bin/render-user-data.sh) writes
+   it from the template Terraform uses; it holds no secrets:
+
+   ```sh
+   deploy/digitalocean/bin/render-user-data.sh --environment production \
+     --registry ghcr.io/example-org --kyc-domain verify.example.com \
+     --backoffice-domain review.example.com --api-domain api.example.com \
+     --acme-email ops@example.com > user-data.yaml
+   ```
+
+2. **The droplet.** Ubuntu 24.04, 4 vCPUs and 8 GB for production, your SSH key, monitoring on,
+   and the contents of `user-data.yaml` under "Advanced options > Add Initialization scripts".
+   A droplet only runs it on its first boot, so it has to be a new one. Give it a reserved IP.
+   After a few minutes you log in as `ops` with that key; root can no longer log in.
+3. **A cloud firewall** on the droplet: inbound TCP 80 and 443 from everywhere, TCP 22 from your
+   own addresses only, and nothing else.
+4. **Managed PostgreSQL 17**, with a database `kyc` and a user `kyc_app`, and the droplet as its
+   only trusted source. The two addresses for the secrets files are built from the private host
+   and port the panel shows, with the password URL-encoded:
+   `DB_URL=postgresql://kyc_app:<password>@<private host>:<port>/kyc?sslmode=require&connection_limit=5`
+   and the same without `&connection_limit=5` as `BACKUP_DATABASE_URL`.
+5. **Two private Spaces buckets**, one for photos and one for backups, and two access keys, each
+   limited to reading and writing one of them. Terraform would also switch on versioning and the
+   expiry rules (old photo versions after 30 days, database dumps after 35): until those are
+   set through the S3 API, deleted photos cannot be recovered and old dumps are not removed.
+6. **Alerts and an uptime check** for the three addresses, under Monitoring.
+
+Steps 4 and 5 can be done through DigitalOcean's API instead of the panel, once the server
+exists and is set up: [bin/make-do-resources.sh](bin/make-do-resources.sh), run on the server
+as the deploy account with an API token, makes the database (in which `kyc_app` may make its
+tables, open to that server only), the two buckets with their versioning and expiry rules, and
+the two keys. It writes the values to a file only that account can read, and
+`sudo /opt/kyc/bin/make-secrets.sh --fill <that file>` puts them in the secrets files:
+
+```sh
+~/kyc-setup/bin/make-do-resources.sh plan
+~/kyc-setup/bin/make-do-resources.sh apply
+sudo /opt/kyc/bin/make-secrets.sh --fill ~/.config/kyc/do-values.env
+```
+
+`plan` changes nothing. `apply` makes things that cost money from the moment they exist.
+
+### A server that already runs nginx
+
+On a server whose ports 80 and 443 belong to nginx, for other sites, the KYC system runs behind
+it: nginx ends HTTPS for the three addresses with certbot's certificates and passes them on to
+Caddy, which listens on a port of 127.0.0.1 only ([Caddyfile.behind-proxy](Caddyfile.behind-proxy);
+`BEHIND_PROXY_PORT` in release.conf). The rules for each address are the same file in both
+setups ([Caddyfile.sites](Caddyfile.sites)).
+
+[bin/setup-behind-nginx.sh](bin/setup-behind-nginx.sh) prepares such a server, as root, once:
+
+```sh
+sudo deploy/digitalocean/bin/setup-behind-nginx.sh --user alp --environment production \
+  --registry ghcr.io/example-org --kyc-domain verify.example.com \
+  --backoffice-domain review.example.com --api-domain api.example.com
+```
+
+It makes `/opt/kyc` for the account that will run the deploys, installs the backup timer, adds
+one nginx file for the three addresses and gets their certificates. It touches no other nginx
+file, reloads nginx only after `nginx -t` passes, and puts its file back as it was when nginx
+refuses it. An address whose DNS record does not point at the server yet gets no certificate:
+the script says so and ends with an error; run it again, with the same options, once the record
+is there. Steps 3 to 7 of "Setting up an environment" then apply, with that account in place of
+`deploy` and `ops`, and the database, the two buckets and the uptime check made in the panel as
+in "A droplet made by hand" (its steps 4 to 6), whose values take the place of
+`terraform output`.
+
+Releases are put on such a server by hand, not by the pipeline: it has no deploy user or cloud
+firewall for the pipeline to use. Leave the repository variables `KYC_STAGING` and
+`KYC_PRODUCTION` unset; the pipeline then tests and builds the images and prints the command to
+run on the server, as the deploy account:
+
+```sh
+/opt/kyc/bin/deploy.sh <commit> <web digest> <backend digest> <verification digest>
+```
+
+`deploy.sh` checks the release on Caddy's own port; it cannot see nginx's part (the certificates
+and the passing on). After every release, check that from another machine, as the pipeline does
+for a server of its own:
+
+```sh
+deploy/digitalocean/bin/smoke-check.sh <kyc domain> <backoffice domain> <api domain>
+```
+
+What differs from a server of its own:
+
+- nginx must hand Caddy the client's address in `X-Forwarded-For`, replacing what the client
+  sent. The allow lists and the backend's sign-in limits go by it. The file the script writes
+  does; run the script again instead of editing that file.
+- Caddy believes that header from every program on the server, not only from nginx. Someone
+  with a shell account there can reach Caddy's port, or the containers, directly and name any
+  client address, past the allow lists (API keys and reviewers' sign-in still apply). Everyone
+  with root or docker rights can also read the secrets, the photo encryption key and the photos
+  as they pass through. Keep accounts on the server to the people who run the KYC system.
+- The DNS records must point straight at the server. Behind a CDN or another proxy, nginx sees
+  that proxy's address as every client's.
+- The other services share the machine's memory. The KYC containers are capped at about 5 GB
+  together (`BACKEND_MEM_LIMIT`, `VERIFICATION_MEM_LIMIT`).
+- The script leaves SSH, the firewall and upgrades as they are; they are the server's own.
 
 ## Releases
 
@@ -117,6 +228,12 @@ runs on every push to `dev`:
 
 Both deploys name the images by digest, so the approved images are the ones that run, even if
 someone pushes the same tag again in between.
+
+Steps 3 and 4 only run where a repository variable switches them on: `KYC_STAGING` set to `on`
+for step 3, `KYC_PRODUCTION` set to `on` for step 4. Without a staging server, production
+follows the images directly, and releases are first tried on the live server. With neither
+set, the pipeline stops after step 2 and prints the `deploy.sh` command for putting the release
+on a server by hand.
 
 On the server, [bin/deploy.sh](bin/deploy.sh) does the work:
 
@@ -407,9 +524,10 @@ your contracts.
 - [ ] The local rehearsal (below) has passed, and a person has completed verifications in it on
       a phone and in a browser.
 - [ ] Staging runs the release that goes to production, and has passed the smoke check.
-- [ ] On staging, Caddy's log (`docker logs kyc-web-1`) shows the real addresses of outside
-      clients as `remote_ip`, not Docker's 172.31.240.1. The allow lists and the backend's
-      sign-in limits depend on it.
+- [ ] Caddy's log (`docker logs kyc-web-1`, on staging or, without one, on the live server)
+      shows the real addresses of outside clients as `client_ip`, not Docker's 172.31.240.1.
+      The allow lists and the backend's sign-in limits depend on it. Behind nginx, `remote_ip`
+      is always 172.31.240.1; `client_ip` is the one that counts.
 - [ ] A restore from staging's backup has been tested with `restore-check.sh`.
 - [ ] The offline record holds `FILE_ENCRYPTION_KEYS` for each environment, and
       `backup-private.pem`. Two people know where they are.
@@ -443,6 +561,7 @@ deploy/digitalocean/local/rehearse.sh details <verification id>
 deploy/digitalocean/local/rehearse.sh results
 deploy/digitalocean/local/rehearse.sh checks
 deploy/digitalocean/local/rehearse.sh security
+deploy/digitalocean/local/rehearse.sh behind-proxy
 deploy/digitalocean/local/rehearse.sh backup
 ```
 

@@ -88,11 +88,13 @@ page_headers="$(headers "https://$kyc/")"
 has_header "page: HSTS" '^strict-transport-security: max-age=' "$page_headers"
 has_header "page: sends a frame-ancestors policy" '^content-security-policy: frame-ancestors' "$page_headers"
 has_header "page: camera allowed for the page itself only" '^permissions-policy: .*camera=\(self\)' "$page_headers"
-if grep -qi '^server:' <<<"$page_headers"; then
+# Behind nginx (setup-behind-nginx.sh) the header is nginx's own, which it cannot leave out: its
+# bare name is fine, a version number is not.
+if grep -i '^server:' <<<"$page_headers" | grep -qvix 'server: nginx'; then
   echo "FAIL  page: sends a Server header"
   failures=$((failures + 1))
 else
-  echo "ok    page: no Server header"
+  echo "ok    page: no Server header that names a version"
 fi
 if grep -q 'http-equiv="Content-Security-Policy"' <<<"$(curl -s -m 15 "${extra[@]}" "https://$kyc/")"; then
   echo "ok    page: its own content security policy is in the HTML"

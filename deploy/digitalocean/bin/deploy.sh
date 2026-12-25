@@ -19,6 +19,10 @@
 # Settings: /opt/kyc/release.conf (REGISTRY, ENVIRONMENT and the three domains, written when the
 # server was made) and /opt/kyc/secrets (see README.md). Run as the deploy user.
 #
+# BEHIND_PROXY_PORT in release.conf is for a server whose ports 80 and 443 belong to another web
+# server: Caddy then listens on that port of 127.0.0.1 only, without certificates, and the other
+# web server passes the three addresses on to it (see Caddyfile.behind-proxy).
+#
 # Database migrations run when the backend starts and are not undone by a rollback: a release
 # must keep working with the database of the release after it (add columns, don't drop them in
 # the same release).
@@ -52,7 +56,7 @@ read_conf() {
     case "$key" in
       REGISTRY | ENVIRONMENT | KYC_DOMAIN | BACKOFFICE_DOMAIN | API_DOMAIN | ACME_EMAIL | \
         BACKOFFICE_ALLOWED_IPS | API_ALLOWED_IPS | KYC_FRAME_ANCESTORS | BACKEND_MEM_LIMIT | \
-        VERIFICATION_MEM_LIMIT | BACKOFFICE_IMAGE)
+        VERIFICATION_MEM_LIMIT | BACKOFFICE_IMAGE | BEHIND_PROXY_PORT)
         export "$key=$value"
         ;;
       *) fail "$file: unknown setting $key" ;;
@@ -67,7 +71,8 @@ write_run_env() {
   {
     grep -E '^(WEB|BACKEND|VERIFICATION)_IMAGE=' "$release_dir/images.env"
     for name in ENVIRONMENT KYC_DOMAIN BACKOFFICE_DOMAIN API_DOMAIN ACME_EMAIL BACKOFFICE_ALLOWED_IPS \
-      API_ALLOWED_IPS KYC_FRAME_ANCESTORS BACKEND_MEM_LIMIT VERIFICATION_MEM_LIMIT BACKOFFICE_IMAGE; do
+      API_ALLOWED_IPS KYC_FRAME_ANCESTORS BACKEND_MEM_LIMIT VERIFICATION_MEM_LIMIT BACKOFFICE_IMAGE \
+      BEHIND_PROXY_PORT; do
       if [ -n "${!name:-}" ]; then
         printf '%s=%s\n' "$name" "${!name}"
       fi
@@ -80,6 +85,11 @@ compose() {
   shift
   write_run_env "$release_dir"
   local files=(-f "$release_dir/docker-compose.yml")
+  if [ -n "${BEHIND_PROXY_PORT:-}" ]; then
+    [ -r "$release_dir/docker-compose.behind-proxy.yml" ] ||
+      fail "This release cannot run behind another web server: it has no docker-compose.behind-proxy.yml."
+    files+=(-f "$release_dir/docker-compose.behind-proxy.yml")
+  fi
   # The local rehearsal only (../local/rehearse.sh): its stand-ins for the database and Spaces.
   # Never set on a server; the SSH command cannot set it.
   if [ -n "${KYC_COMPOSE_OVERRIDE:-}" ]; then
@@ -109,7 +119,13 @@ check_settings() {
   for domain in "$KYC_DOMAIN" "$BACKOFFICE_DOMAIN" "$API_DOMAIN"; do
     [[ "$domain" =~ ^[a-z0-9.-]+$ ]] || fail "release.conf: '$domain' is not a domain name."
   done
-  [ -n "${ACME_EMAIL:-}" ] || fail "release.conf: ACME_EMAIL is missing (Let's Encrypt's notices)."
+  if [ -n "${BEHIND_PROXY_PORT:-}" ]; then
+    [[ "$BEHIND_PROXY_PORT" =~ ^[0-9]{4,5}$ ]] && [ "$BEHIND_PROXY_PORT" -ge 1024 ] &&
+      [ "$BEHIND_PROXY_PORT" -le 65535 ] ||
+      fail "release.conf: BEHIND_PROXY_PORT must be a port number from 1024 to 65535."
+  else
+    [ -n "${ACME_EMAIL:-}" ] || fail "release.conf: ACME_EMAIL is missing (Let's Encrypt's notices)."
+  fi
 
   local backend="$SECRETS_DIR/backend.env" verification="$SECRETS_DIR/verification.env"
   [ -r "$backend" ] || fail "$backend is missing. Make it with make-secrets.sh (see README.md)."
@@ -140,25 +156,34 @@ check_settings() {
     fail "VERIFICATION_SERVICE_TOKEN (backend.env) and VERIFICATION_API_TOKEN (verification.env) differ."
 }
 
-# The HTTPS answers through Caddy on this machine. Certificates may still be on their way on a
-# new server, so they are not checked here; the uptime checks watch them.
+# One address's answer through Caddy on this machine: over HTTPS, or, behind another web server,
+# on Caddy's own port, where that web server's part (certificates, passing requests on) is not
+# checked. An address from the documentation range stands in for the client's.
+answer() { # answer <domain> <path>
+  if [ -n "${BEHIND_PROXY_PORT:-}" ]; then
+    curl -s -m 10 -o /dev/null -w '%{http_code}' -H "Host: $1" -H 'X-Forwarded-For: 192.0.2.1' \
+      -H 'X-Forwarded-Proto: https' "http://127.0.0.1:$BEHIND_PROXY_PORT$2"
+  else
+    curl -sk -m 10 -o /dev/null -w '%{http_code}' --resolve "$1:443:127.0.0.1" "https://$1$2"
+  fi
+}
+
+# Certificates may still be on their way on a new server, so they are not checked here; the
+# uptime checks watch them.
 smoke_test() {
   local code
-  code="$(curl -sk -m 10 -o /dev/null -w '%{http_code}' --resolve "$API_DOMAIN:443:127.0.0.1" \
-    "https://$API_DOMAIN/api/v1/_health/ready")"
+  code="$(answer "$API_DOMAIN" /api/v1/_health/ready)"
   [ "$code" = 204 ] || [ "$code" = 200 ] || {
     log "Health check through $API_DOMAIN answered $code."
     return 1
   }
-  code="$(curl -sk -m 10 -o /dev/null -w '%{http_code}' --resolve "$KYC_DOMAIN:443:127.0.0.1" \
-    "https://$KYC_DOMAIN/")"
+  code="$(answer "$KYC_DOMAIN" /)"
   [ "$code" = 200 ] || {
     log "The verification page answered $code."
     return 1
   }
   # 403 is fine: the Back Office may be limited to some addresses, and this one isn't among them.
-  code="$(curl -sk -m 10 -o /dev/null -w '%{http_code}' --resolve "$BACKOFFICE_DOMAIN:443:127.0.0.1" \
-    "https://$BACKOFFICE_DOMAIN/")"
+  code="$(answer "$BACKOFFICE_DOMAIN" /)"
   [ "$code" = 200 ] || [ "$code" = 403 ] || {
     log "The Back Office answered $code."
     return 1
@@ -201,6 +226,11 @@ prepare_release() {
   docker cp -q "$container:/kyc-release" "$release_dir/files"
   docker rm "$container" >/dev/null
   mv "$release_dir/files/docker-compose.yml" "$release_dir/docker-compose.yml"
+  # Not in releases made before it existed.
+  rm -f "$release_dir/docker-compose.behind-proxy.yml"
+  if [ -e "$release_dir/files/docker-compose.behind-proxy.yml" ]; then
+    mv "$release_dir/files/docker-compose.behind-proxy.yml" "$release_dir/docker-compose.behind-proxy.yml"
+  fi
   rm -rf "$release_dir/bin"
   mv "$release_dir/files/bin" "$release_dir/bin"
   rmdir "$release_dir/files"
@@ -292,6 +322,8 @@ status() {
 
 main() {
   read_conf "$KYC_DIR/release.conf"
+  # Behind another web server Caddy gets no certificates, but compose still wants a value.
+  [ -z "${BEHIND_PROXY_PORT:-}" ] || export ACME_EMAIL="${ACME_EMAIL:-not-used}"
   [ "$(id -un)" != root ] || fail "Run this as the deploy user, not root."
   mkdir -p "$RELEASES_DIR" "$KYC_DIR/bin"
   exec 9>"$KYC_DIR/.deploy.lock"
@@ -320,7 +352,7 @@ main() {
       log "Settings applied."
       ;;
     status) status ;;
-    '' | -h | --help) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//' ;;
+    '' | -h | --help) sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//' ;;
     *) deploy "$@" ;;
   esac
 }

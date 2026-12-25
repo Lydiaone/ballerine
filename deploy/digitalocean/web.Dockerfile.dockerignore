@@ -4,4 +4,11 @@
 !deploy/digitalocean/Caddyfile
 !deploy/digitalocean/docker-compose.yml
 !deploy/digitalocean/bin
+# Run from a checkout before there is a server or a release; of no use in /opt/kyc/bin.
+deploy/digitalocean/bin/setup-behind-nginx.sh
+deploy/digitalocean/bin/render-user-data.sh
+deploy/digitalocean/bin/make-do-resources.sh
 !sdks/web-ui-sdk/dist-hosted
+!deploy/digitalocean/Caddyfile.sites
+!deploy/digitalocean/Caddyfile.behind-proxy
+!deploy/digitalocean/docker-compose.behind-proxy.yml

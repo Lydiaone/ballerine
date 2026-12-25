@@ -168,7 +168,10 @@ networks:
   edge:
     ipam:
       config:
-        # Fixed: Docker's automatic pick can collide with DigitalOcean's VPC range.
+        # Fixed: Docker's automatic pick can collide with DigitalOcean's VPC range. Docker makes
+        # the subnet's first address, 172.31.240.1, its gateway: the address connections from the
+        # machine itself arrive with, which Caddyfile.behind-proxy names. Don't change this block
+        # on a running server: compose would make the network anew under the containers.
         - subnet: 172.31.240.0/24
   # The backend and the verification service only. No way out to the internet.
   checks:

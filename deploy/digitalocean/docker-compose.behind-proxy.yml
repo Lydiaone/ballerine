@@ -1,0 +1,14 @@
+# Added to docker-compose.yml by deploy.sh when release.conf sets BEHIND_PROXY_PORT: a web server
+# on the same machine holds ports 80 and 443, ends HTTPS and passes requests on (see
+# Caddyfile.behind-proxy and bin/setup-behind-nginx.sh).
+services:
+  web:
+    command: ['caddy', 'run', '--config', '/etc/caddy/Caddyfile.behind-proxy', '--adapter', 'caddyfile']
+    # Reachable from this machine only.
+    ports: !override
+      - '127.0.0.1:${BEHIND_PROXY_PORT:?}:8080'
+    # Port 8080 needs no privilege.
+    cap_add: !reset []
+    environment:
+      # Certificates are the other web server's business.
+      ACME_EMAIL: not-used

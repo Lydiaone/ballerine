@@ -1,0 +1,41 @@
+# The KYC system's front when a web server on the same machine already holds ports 80 and 443
+# (docker-compose.behind-proxy.yml; BEHIND_PROXY_PORT in release.conf). That web server ends
+# HTTPS with its own certificates and passes requests for the three addresses on to this one,
+# over plain HTTP on a port that only the machine itself can reach.
+#
+# It must pass on the address it was asked for (Host) and set X-Forwarded-For to the client's
+# address, replacing whatever the client sent, and X-Forwarded-Proto to https. The allow lists
+# and the backend's sign-in limits go by that address. bin/setup-behind-nginx.sh writes such a
+# configuration for nginx.
+{
+	# No admin API: the configuration only changes with a new image.
+	admin off
+	# No certificates and no redirects here: the web server in front has both.
+	auto_https off
+	servers {
+		# Believed only when the connection comes from the machine itself: Docker shows those
+		# as the edge network's gateway (docker-compose.yml). The port is bound to 127.0.0.1, so
+		# nothing outside the machine gets here, and the other containers are not believed.
+		# Every program on the machine that can connect to the port is believed, though, not
+		# only the web server: an account with a shell there can name any client address. Keep
+		# shell accounts on the server to the people who run it.
+		trusted_proxies static 172.31.240.1/32
+		# Read X-Forwarded-For from its last address back, so an address a client put in front
+		# is never taken for the client's.
+		trusted_proxies_strict
+	}
+}
+
+import Caddyfile.sites
+
+http://{$KYC_DOMAIN}:8080 {
+	import kyc_site
+}
+
+http://{$BACKOFFICE_DOMAIN}:8080 {
+	import backoffice_site
+}
+
+http://{$API_DOMAIN}:8080 {
+	import api_site
+}

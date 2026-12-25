@@ -15,6 +15,9 @@
 #   rehearse.sh results   The signed results the product's server received.
 #   rehearse.sh checks    The outside checks (smoke-check.sh) and the photo-encryption check.
 #   rehearse.sh security  The security checks (deploy/local-demo/security-check.sh) against it.
+#   rehearse.sh behind-proxy
+#                         Run the release the way it runs behind another web server (nginx, see
+#                         bin/setup-behind-nginx.sh), check whose address it believes, put it back.
 #   rehearse.sh backup    Back up the database to the local bucket, then restore-check it.
 #   rehearse.sh status    What is running.            rehearse.sh logs [service]   Follow logs.
 #   rehearse.sh rollback  deploy.sh rollback (after two different commits were deployed).
@@ -218,7 +221,7 @@ make_state() {
   log "First run: making secrets and settings in $STATE"
   docker run --rm --network none --user root --entrypoint bash -v "$KYC:/opt/kyc" \
     -v "$DO_DIR/bin:/b:ro" "$POSTGRES_IMAGE" \
-    -c "groupadd deploy && /b/make-secrets.sh >/dev/null && chown -R $(id -u):$(id -g) /opt/kyc"
+    -c "groupadd deploy && chgrp deploy /opt/kyc && /b/make-secrets.sh >/dev/null && chown -R $(id -u):$(id -g) /opt/kyc"
 
   local db_password storage_key storage_secret
   db_password="$(openssl rand -hex 24)"
@@ -372,7 +375,8 @@ build_release() {
     -v "$REPO:$REPO" -v "$STATE/web-context/sdks/web-ui-sdk:/out" -w "$REPO/sdks/web-ui-sdk" \
     "$NODE_IMAGE" node_modules/.bin/vite build -c vite.dev.config.ts --outDir /out/dist-hosted \
     --emptyOutDir --logLevel warn
-  cp -r "$DO_DIR/Caddyfile" "$DO_DIR/docker-compose.yml" "$DO_DIR/bin" "$DO_DIR/web.Dockerfile" \
+  cp -r "$DO_DIR/Caddyfile" "$DO_DIR/Caddyfile.sites" "$DO_DIR/Caddyfile.behind-proxy" \
+    "$DO_DIR/docker-compose.yml" "$DO_DIR/docker-compose.behind-proxy.yml" "$DO_DIR/bin" "$DO_DIR/web.Dockerfile" \
     "$DO_DIR/web.Dockerfile.dockerignore" "$STATE/web-context/deploy/digitalocean/"
   docker build --network none -q -f "$STATE/web-context/deploy/digitalocean/web.Dockerfile" \
     --label "$label" -t "$REGISTRY/kyc-web:$commit" "$STATE/web-context" >/dev/null
@@ -592,6 +596,74 @@ case "${1:-}" in
       --settings "$STATE/restore.env" --key "$STATE/backup-key.pem" \
       --cert "$KYC/secrets/backup-recipient.pem"
     ;;
+  behind-proxy)
+    # As on a server set up with bin/setup-behind-nginx.sh: Caddy on a port of 127.0.0.1, without
+    # certificates, believing the client address that the web server in front passes on. Started
+    # through deploy.sh, asked what that web server would ask, then put back as it was.
+    [ -s "$STATE/caddy-root.crt" ] || fail "Run $0 up first."
+    address="$(setting "$KYC/release.conf" KYC_DOMAIN)"
+    port=18480
+    # Left behind by a run that was killed: the settings from before it.
+    if [ -e "$KYC/release.conf.before" ]; then mv "$KYC/release.conf.before" "$KYC/release.conf"; fi
+    cp "$KYC/release.conf" "$KYC/release.conf.before"
+    put_back() {
+      trap '' INT TERM
+      mv "$KYC/release.conf.before" "$KYC/release.conf"
+      log "Back to the usual setup"
+      deploy_sh apply 2>&1 | quiet
+    }
+    trap put_back EXIT
+    echo "BEHIND_PROXY_PORT=$port" >>"$KYC/release.conf"
+    log "Starting the release behind port $port"
+    deploy_sh apply 2>&1 | quiet
+
+    # from <client address> <domain> <path> [curl options]: the answer's status, asked the way
+    # the web server in front passes a request on.
+    from() {
+      local client="$1" domain="$2" path="$3"
+      shift 3
+      curl -s -m 10 -o /dev/null -w '%{http_code}' -H "Host: $domain" -H "X-Forwarded-For: $client" \
+        -H 'X-Forwarded-Proto: https' "$@" "http://127.0.0.1:$port$path"
+    }
+    status=0
+    expect() { # expect <what> <wanted statuses> <got>
+      if [[ "$3" =~ ^($2)$ ]]; then echo "ok    $1 ($3)"; else
+        echo "FAIL  $1: expected $2, got $3"
+        status=1
+      fi
+    }
+    post=(-X POST -H 'Content-Type: application/json' -d '{}')
+    log "Whose address it believes (the lists allow this machine only)"
+    expect "health check, from anywhere" '204|200' "$(from 203.0.113.9 "$API_DOMAIN" /api/v1/_health/ready)"
+    expect "verification page, from anywhere" 200 "$(from 203.0.113.9 "$address" /)"
+    expect "server API from an allowed address: asks for a key" 401 \
+      "$(from 127.0.0.1 "$API_DOMAIN" /api/v1/external/verifications "${post[@]}")"
+    expect "server API from another address: closed" 403 \
+      "$(from 203.0.113.9 "$API_DOMAIN" /api/v1/external/verifications "${post[@]}")"
+    expect "an allowed address put in front of another one does not open it" 403 \
+      "$(from '127.0.0.1, 203.0.113.9' "$API_DOMAIN" /api/v1/external/verifications "${post[@]}")"
+    expect "a private address is a client like any other, not the web server" 403 \
+      "$(from 10.1.2.3 "$API_DOMAIN" /api/v1/external/verifications "${post[@]}")"
+    expect "Back Office from an allowed address" 200 "$(from 127.0.0.1 "$BACKOFFICE_DOMAIN" /)"
+    expect "Back Office from another address: closed" 403 "$(from 203.0.113.9 "$BACKOFFICE_DOMAIN" /)"
+    expect "Back Office sign-in reaches the backend (wrong password)" 401 \
+      "$(from 127.0.0.1 "$BACKOFFICE_DOMAIN" /api/v1/internal/auth/login -X POST \
+        -H 'Content-Type: application/json' -H "Origin: https://$BACKOFFICE_DOMAIN" \
+        -d '{"email":"nobody@example.com","password":"wrong-password"}')"
+    # Another container of the stack names an allowed address; only the machine itself is believed.
+    expect "a request from another container is not believed" 403 "$(docker exec kyc-backend-1 node -e '
+      require("http").request({ host: "web", port: 8080, path: "/api/v1/external/verifications", method: "POST",
+        headers: { Host: process.argv[1], "X-Forwarded-For": "127.0.0.1", "Content-Type": "application/json" } },
+        answer => console.log(answer.statusCode)).end("{}")' "$API_DOMAIN")"
+    from 203.0.113.77 "$API_DOMAIN" /api/v1/_health/ready >/dev/null
+    if docker logs --since 20s kyc-web-1 2>&1 | grep -q '"client_ip":"203.0.113.77"'; then
+      echo "ok    the log names the client, not the web server in front"
+    else
+      echo "FAIL  the log does not name the client 203.0.113.77"
+      status=1
+    fi
+    exit "$status"
+    ;;
   status) deploy_sh status ;;
   rollback) deploy_sh rollback 2>&1 | quiet ;;
   logs) compose_kyc logs -f --tail 100 ${2:+"$2"} ;;
@@ -609,5 +681,5 @@ case "${1:-}" in
       echo "Stopped."
     fi
     ;;
-  *) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//' && exit 1 ;;
+  *) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//' && exit 1 ;;
 esac

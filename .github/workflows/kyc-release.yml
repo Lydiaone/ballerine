@@ -1,10 +1,23 @@
 # Tests, builds and deploys the KYC system to DigitalOcean (deploy/digitalocean/README.md).
 #
-#   Every push to dev:  tests -> images (tagged with the commit) -> staging -> smoke check
-#                       -> production, after someone approves it in GitHub.
-#   Run it by hand (Actions > KYC release > Run workflow) to deploy a branch's commit to staging.
+#   Every push to dev:  tests -> images (tagged with the commit), and where the deploys are
+#                       switched on: -> staging -> smoke check -> production, after someone
+#                       approves it in GitHub.
+#   Run it by hand (Actions > KYC release > Run workflow) for a branch's commit: tests, images
+#   and, where it is switched on, staging. Never production.
 #
-# Settings, per GitHub environment ("staging" and "production"):
+# The two deploys are off until a repository variable switches them on, so that a repository
+# without servers set up for this pipeline only tests and builds:
+#   vars     KYC_STAGING           "on": deploy every release to the staging server
+#            KYC_PRODUCTION        "on": deploy to the production server, after staging passed
+#                                  (or straight after the images, with KYC_STAGING not on:
+#                                  everything is then first tried on the live server)
+# With KYC_PRODUCTION not on, releases are put on the production server by hand, with the
+# command the "images" job prints (deploy.sh <commit> <3 digests>). That is the way for a server
+# set up with bin/setup-behind-nginx.sh, which has no deploy user or cloud firewall for this
+# pipeline to use.
+#
+# Settings for the deploys, per GitHub environment ("staging" and "production"):
 #   secrets  DEPLOY_SSH_KEY        private key whose public half is the deploy user's only key
 #            DEPLOY_KNOWN_HOSTS    the server's host key line (ssh-keyscan <ip>, checked by hand)
 #            DO_FIREWALL_TOKEN     DigitalOcean token limited to reading and updating firewalls
@@ -120,8 +133,15 @@ jobs:
             echo "$name=$digest" >>"$GITHUB_OUTPUT"
           done
           docker logout ghcr.io
+          # For a release put on a server by hand: the command to run there, as the deploy user.
+          value() { sed -n "s/^$1=//p" "$GITHUB_OUTPUT"; }
+          echo "To deploy this release by hand: /opt/kyc/bin/deploy.sh $COMMIT $(value web) $(value backend) $(value verification)"
+          echo "Then check it from outside: deploy/digitalocean/bin/smoke-check.sh <kyc domain> <backoffice domain> <api domain>"
 
   staging:
+    # Only where a staging server is set up for this pipeline: repository variable KYC_STAGING
+    # set to "on".
+    if: vars.KYC_STAGING == 'on'
     needs: images
     runs-on: ubuntu-24.04
     environment: staging
@@ -157,8 +177,15 @@ jobs:
           EXPECT_BACKOFFICE_CLOSED: ${{ vars.EXPECT_BACKOFFICE_CLOSED }}
 
   production:
-    # Pushes to dev only; a hand-started run stops at staging.
-    if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+    # Only where it is switched on (repository variable KYC_PRODUCTION set to "on"), and for
+    # pushes to dev only; a hand-started run stops at staging. After staging passed, or was
+    # skipped (KYC_STAGING is not "on"); never after it failed. A status function is needed
+    # here: without one, a skipped staging job would skip this one too.
+    if: >-
+      !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/dev'
+      && vars.KYC_PRODUCTION == 'on'
+      && needs.images.result == 'success'
+      && (needs.staging.result == 'success' || needs.staging.result == 'skipped')
     needs: [images, staging]
     runs-on: ubuntu-24.04
     environment: production

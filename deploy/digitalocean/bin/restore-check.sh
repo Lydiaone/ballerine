@@ -101,12 +101,30 @@ magic="$(
 )"
 [ "$magic" = PGDMP ] || fail "Could not decrypt it, or it is not a database dump: wrong key?"
 
+# Takes a database address apart into libpq's own variables and starts the given command with
+# them. The address holds the password, and a command line can be read by every account on the
+# machine: this way it reaches the container by the environment only, and the command is
+# started without it. "--dbname=FROM_URL" among the arguments becomes the database's name.
+URL_TO_ENV='
+my $url = delete $ENV{DATABASE_URL};
+defined $url && $url =~ m{^postgres(?:ql)?://([^:/@]+)(?::([^/@]*))?@([^:/?]+)(?::(\d+))?/([^?]+)(?:\?(.*))?$}
+  or die "The database address must look like postgresql://user:password\@host:port/database\n";
+my %set = (PGUSER => $1, PGPASSWORD => $2 // "", PGHOST => $3, PGPORT => $4 // 5432, PGDATABASE => $5);
+for my $pair (split /&/, $6 // "") {
+  my ($name, $value) = split /=/, $pair, 2;
+  $name eq "sslmode" or die "The database address has a setting this script does not pass on: $name\n";
+  $set{PGSSLMODE} = $value;
+}
+s/%([0-9A-Fa-f]{2})/chr(hex($1))/ge for values %set;
+@ENV{keys %set} = values %set;
+exec map { $_ eq "--dbname=FROM_URL" ? "--dbname=$set{PGDATABASE}" : $_ } @ARGV or die "Cannot run $ARGV[0]\n";'
+
 if [ -n "$into" ]; then
-  echo "This restores $object into the database at ${into%%@*}@... (password hidden)."
+  echo "This restores $object into the database at ${into##*@} (user and password not shown)."
   read -r -p "Type the environment's name ($ENVIRONMENT) to go on: " answer
   [ "$answer" = "$ENVIRONMENT" ] || fail "Stopped."
-  decrypt | RESTORE_URL="$into" docker run --rm -i --network host -e RESTORE_URL "$PG_IMAGE" \
-    sh -c 'exec pg_restore --no-owner --no-privileges --exit-on-error --dbname "$RESTORE_URL"'
+  decrypt | DATABASE_URL="$into" docker run --rm -i --network host -e DATABASE_URL "$PG_IMAGE" \
+    perl -e "$URL_TO_ENV" pg_restore --no-owner --no-privileges --exit-on-error --dbname=FROM_URL
   echo "Restored. Point DB_URL in backend.env at it and deploy the current release again."
   exit 0
 fi

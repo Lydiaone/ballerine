@@ -62,11 +62,28 @@ spaces() {
       -X "$method" "$@" "${SPACES_ENDPOINT%/}/$BACKUP_BUCKET/$object"
 }
 
+# Takes a database address apart into libpq's own variables and starts the given command with
+# them. The address holds the password, and a command line can be read by every account on the
+# machine: this way it reaches the container by the environment only, and the command is
+# started without it. "--dbname=FROM_URL" among the arguments becomes the database's name.
+URL_TO_ENV='
+my $url = delete $ENV{DATABASE_URL};
+defined $url && $url =~ m{^postgres(?:ql)?://([^:/@]+)(?::([^/@]*))?@([^:/?]+)(?::(\d+))?/([^?]+)(?:\?(.*))?$}
+  or die "The database address must look like postgresql://user:password\@host:port/database\n";
+my %set = (PGUSER => $1, PGPASSWORD => $2 // "", PGHOST => $3, PGPORT => $4 // 5432, PGDATABASE => $5);
+for my $pair (split /&/, $6 // "") {
+  my ($name, $value) = split /=/, $pair, 2;
+  $name eq "sslmode" or die "The database address has a setting this script does not pass on: $name\n";
+  $set{PGSSLMODE} = $value;
+}
+s/%([0-9A-Fa-f]{2})/chr(hex($1))/ge for values %set;
+@ENV{keys %set} = values %set;
+exec map { $_ eq "--dbname=FROM_URL" ? "--dbname=$set{PGDATABASE}" : $_ } @ARGV or die "Cannot run $ARGV[0]\n";'
+
 log "Dumping the database."
-# The URL holds the password: it reaches pg_dump through the environment, not the command line.
 # --network host: the database is reached over the server's private network.
-if ! docker run --rm --network host -e BACKUP_DATABASE_URL "$PG_IMAGE" \
-  sh -c 'exec pg_dump --format=custom --compress=6 --no-owner --no-privileges "$BACKUP_DATABASE_URL"' |
+if ! DATABASE_URL="$BACKUP_DATABASE_URL" docker run --rm --network host -e DATABASE_URL "$PG_IMAGE" \
+  perl -e "$URL_TO_ENV" pg_dump --format=custom --compress=6 --no-owner --no-privileges |
   openssl cms -encrypt -binary -aes-256-gcm -outform DER "$RECIPIENT" >"$work/dump.cms"; then
   fail "pg_dump or the encryption failed."
 fi

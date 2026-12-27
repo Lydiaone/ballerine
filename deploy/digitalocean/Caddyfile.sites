@@ -146,5 +146,18 @@
 # Stands in for Ballerine's discontinued Unified API, on the internal network only (port 8404 is
 # not published).
 http://:8404 {
-	respond 404
+	# The Back Office's home page asks for the counts of Ballerine's business reports, a hosted
+	# feature that is not used here. Without an answer the backend fails the request and the page
+	# shows "Internal Server Error (500)" to every reviewer; with this one it shows zeros.
+	@reportCounts {
+		method GET
+		path /merchants/analysis/metrics
+	}
+	handle @reportCounts {
+		header Content-Type application/json
+		respond `{"riskLevelCounts":{"low":0,"medium":0,"high":0,"critical":0},"violationCounts":[],"activeBusinessesCount":0,"activeWebsitesCount":0,"addedWebsitesCount":0,"removedWebsitesCount":0}` 200
+	}
+	handle {
+		respond 404
+	}
 }

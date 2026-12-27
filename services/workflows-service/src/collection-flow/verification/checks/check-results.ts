@@ -121,7 +121,7 @@ const VALUE_PATTERNS = {
   sex: /^[A-Za-z]{1,12}$/,
 } as const;
 
-type TIdentityField = keyof typeof VALUE_PATTERNS;
+export type TIdentityField = keyof typeof VALUE_PATTERNS;
 
 /** The fields of a document that say who holds it and which document it is. */
 export const IDENTITY_FIELDS = Object.keys(VALUE_PATTERNS) as TIdentityField[];
@@ -134,6 +134,12 @@ const isCalendarDate = (value: string) => {
 
   return !Number.isNaN(date.getTime()) && date.toISOString().startsWith(value);
 };
+
+/** Whether a value has the form of the field it is offered for. */
+export const isIdentityValue = (field: TIdentityField, value: unknown): value is string =>
+  typeof value === 'string' &&
+  VALUE_PATTERNS[field].test(value) &&
+  (!DATE_FIELDS.includes(field) || isCalendarDate(value));
 
 /**
  * The identity data of a reading under the names the back office uses, and the fields that
@@ -154,15 +160,7 @@ export const readIdentity = (reading: IDocumentReading) => {
   };
   const fields = Object.keys(read) as TIdentityField[];
   const isRead = (field: TIdentityField) => read[field] !== null && read[field] !== undefined;
-  const isPlausible = (field: TIdentityField) => {
-    const value = read[field];
-
-    return (
-      typeof value === 'string' &&
-      VALUE_PATTERNS[field].test(value) &&
-      (!DATE_FIELDS.includes(field) || isCalendarDate(value))
-    );
-  };
+  const isPlausible = (field: TIdentityField) => isIdentityValue(field, read[field]);
 
   return {
     values: Object.fromEntries(

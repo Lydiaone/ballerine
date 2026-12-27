@@ -58,6 +58,7 @@ describe('toVerificationDetails', () => {
 
     expect(details).toEqual({
       consent: null,
+      importedFrom: null,
       automaticDecision: { outcome: 'approve', reasons: [], decidedAt: '2026-12-23T10:00:00.000Z' },
       documents: [
         {
@@ -330,7 +331,7 @@ describe('toVerificationDetails', () => {
 
     expect(
       toVerificationDetails({ metadata: { consent, returnUrl: 'myapp://done' }, documents: [] }),
-    ).toEqual({ consent, automaticDecision: null, documents: [] });
+    ).toEqual({ consent, importedFrom: null, automaticDecision: null, documents: [] });
     expect(toVerificationDetails({ metadata: { consent: { version: 'x y' } } }).consent).toBeNull();
   });
 
@@ -390,9 +391,57 @@ describe('toVerificationDetails', () => {
     context => {
       expect(toVerificationDetails(context)).toEqual({
         consent: null,
+        importedFrom: null,
         automaticDecision: null,
         documents: [],
       });
     },
   );
+
+  describe('a verification taken over from another provider', () => {
+    const importedFrom = {
+      provider: 'shufti',
+      reference: 'ref-1',
+      decision: 'rejected',
+      reason: 'Entire document is not visible',
+      decidedAt: '2026-07-14T09:30:00.000Z',
+      importedAt: '2026-12-27T12:00:00.000Z',
+    };
+    const imported = {
+      metadata: { importedFrom },
+      documents: [
+        {
+          id: 'id_card~id_card',
+          category: 'id_card',
+          properties: { ...read, automaticChecks: 'Not checked by this service.' },
+          pages: [{ ballerineFileId: 'file-1', metadata: { side: 'front' } }],
+          decision: { status: 'rejected', rejectionReason: 'Entire document is not visible' },
+        },
+      ],
+    };
+
+    it('names the provider and its reference, and has the decision of the provider', () => {
+      const details = toVerificationDetails(imported);
+
+      expect(details.importedFrom).toEqual(importedFrom);
+      expect(details.documents[0]).toMatchObject({
+        type: 'id_card',
+        lastName: 'ERIKSSON',
+        decision: { status: 'rejected', reason: 'Entire document is not visible' },
+        // Nothing here looked at the photos.
+        checks: null,
+        correctedByReviewer: null,
+      });
+      expect(details.automaticDecision).toBeNull();
+    });
+
+    it.each([
+      { provider: 'Shufti Pro', reference: 'ref-1' },
+      { provider: 'shufti', reference: 'has spaces' },
+      { provider: 'shufti' },
+      'shufti',
+    ])('takes %p for no record of an import', value => {
+      expect(toVerificationDetails({ metadata: { importedFrom: value } }).importedFrom).toBeNull();
+    });
+  });
 });

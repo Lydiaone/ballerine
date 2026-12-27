@@ -19,7 +19,7 @@ const NAME_PATTERN = /^[^:/\\<>\u0000-\u001f\u007f]*$/;
 const NAME_MESSAGE = (field: string) => `${field} cannot hold : / \\ < > or control characters`;
 
 // No colon: an id such as https:example.com would be taken for a link where it is shown.
-const USER_ID_PATTERN = /^[A-Za-z0-9._@|+-]{1,128}$/;
+export const USER_ID_PATTERN = /^[A-Za-z0-9._@|+-]{1,128}$/;
 const USER_ID_MESSAGE = 'userId must be 1 to 128 letters, digits or . _ @ | + -';
 
 export class UserIdQueryDto {

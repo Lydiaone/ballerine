@@ -311,6 +311,7 @@ curl -H "Authorization: Bearer $API_KEY" https://api.example.com/api/v1/external
   "linkExpiresAt": null,
   "email": "anna@example.com",
   "consent": { "givenAt": "2026-12-23T09:58:40.000Z", "version": "2026-12-11" },
+  "importedFrom": null,
   "automaticDecision": { "outcome": "review", "reasons": [], "decidedAt": "2026-12-23T10:00:09.000Z" },
   "documents": [
     {
@@ -373,6 +374,13 @@ curl -H "Authorization: Bearer $API_KEY" https://api.example.com/api/v1/external
   checked: what was found in the photos before them is not passed off as being about these.
 - **`consent`** is when the person agreed to the photos being taken and compared, and to which
   wording. With `resubmission_requested` there is also `retake`, as in the status request.
+- **`importedFrom`** is `null` for a verification made here. One taken over from the provider
+  that verified the person before (see "Verifications from an earlier provider") names that
+  `provider`, its `reference`, its `decision` (`approved` or `rejected`) with the `reason` of a
+  rejection, and when it decided (`decidedAt`) and was imported. `checks`, `automaticDecision`,
+  `consent` and `submittedAt` are `null`, and the values are what that provider read, which may
+  be nothing but the issuing country. `documents` is empty when the provider kept no photo of
+  a document, only one of the face.
 - **The photos are not given out.** Reviewers see them in the Back Office.
 - **Every read that is given out is recorded** in the audit log (`verification.details_read`)
   with the API key that made it: `actorId` is the key's id, which `kyc-setup.js show` lists next to when the key
@@ -456,6 +464,61 @@ case in the Back Office as "Decided automatically". A person who objects to a re
 way to have someone look again; where the GDPR applies that is a right (Article 22).
 Reopening a decided case is not built: for a second look, the product creates a new
 verification for the person, which a reviewer decides if the checks leave it to one.
+
+## Verifications from an earlier provider
+
+People another provider verified before this service was in use can be taken over, so that
+they are not asked again and their documents are kept in one place. Each becomes a finished
+verification: `approved` or `rejected` as that provider decided, dated when it decided, with
+its photos stored encrypted like any photo here.
+
+The command reads the verifications from its input, one JSON object per line with the photos
+inside (the fields are described in
+`services/workflows-service/src/collection-flow/verification/import/imported-verification.ts`).
+Send the file from the machine that holds it, so that it is never a file on the server:
+
+```sh
+ssh ops@server sudo -u deploy docker exec -i kyc-backend-1 node dist/scripts/kyc-import.js --dry-run < bundle.ndjson
+ssh ops@server sudo -u deploy docker exec -i kyc-backend-1 node dist/scripts/kyc-import.js < bundle.ndjson > report.csv
+```
+
+`--dry-run` checks every line and writes nothing. The report is CSV with one line per input
+line: the product's id of the person, the provider's reference, the result and the id of the
+verification. The product asks for a verification by that id
+(`GET /external/verifications/{id}` and `/details`). It can load the report into its own
+records, or look the id up when it needs it: `GET /external/verifications?userId=` lists that
+person's verifications, the newest first. Nothing else the command prints holds personal data.
+
+- **`userId` is the product's id of the person**: the one its server sends here when it creates
+  a verification. It is not the earlier provider's own id of them. A verification filed under
+  another id is never found by the product, so take the id from the product's own records (for
+  example by the reference it gave the provider) and leave out what cannot be matched.
+- **The product gets no status message** for an imported verification.
+- **Nothing is checked again**: no document reading, no face comparison, no automatic decision.
+  A reviewer sees "Not checked by this service" with the provider and date where the checks'
+  findings usually are, and the product sees `importedFrom` in the details.
+- **Running it again is safe.** A verification that is there already (same provider and
+  reference) is passed over. One that was imported and deleted since, at the person's request
+  or by a retention rule, is reported as `deleted-since` and not brought back; `--also-deleted`
+  imports those too. A line that fails is cleaned up and tried again by the next run. The exit
+  code is 1 when a line was not imported.
+- **Do not deploy or restart the backend while it runs.** A line cut off between storing a
+  photo and its record leaves that photo in the bucket, encrypted, with nothing pointing to it.
+- **Destroy the input file once the report is in hand**: it is every person's documents in one
+  unencrypted file. A file of up to a few hundred megabytes is fine; an attachment can be
+  25 MB, a photo 10 MB.
+- **The provider's own records** of a verification (its report, a video, its API's answer) can
+  come along as `attachments`. They are stored encrypted with the case and deleted with it;
+  neither the Back Office nor the details show them.
+- **Deleting works as for any verification**, one by one or by the product's id of the person
+  (`DELETE /external/verifications/{id}`, `DELETE /external/verifications?userId=`). To take an
+  import back, delete the ids in its report.
+- A rule that deletes decided verifications after a number of days
+  (`KYC_DELETE_DECIDED_AFTER_DAYS`) counts from the provider's decision, not from the import:
+  with the rule set, a verification decided longer ago than that is deleted again within the
+  hour. The command says so when it starts.
+- The person can be verified again here at any time: a finished verification does not stand in
+  the way of a new one.
 
 ## Reviewer accounts
 

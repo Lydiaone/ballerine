@@ -11,7 +11,7 @@ import {
   SUBMIT_EVENT,
 } from './verification.consts';
 
-const DOCUMENT_KINDS = ['id_card', 'passport', 'drivers_license', 'voter_id'];
+export const DOCUMENT_KINDS = ['id_card', 'passport', 'drivers_license', 'voter_id'];
 
 const everyDocumentDecided =
   'length(documents[?decision.status]) == length(documents) && length(documents) > `0`';

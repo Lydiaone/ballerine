@@ -436,6 +436,7 @@ describe('VerificationChecksService', () => {
 
       expect(toVerificationDetails(context.sent().merged())).toEqual({
         consent: null,
+        importedFrom: null,
         automaticDecision: { outcome: 'approve', reasons: [], decidedAt: expect.any(String) },
         documents: [
           {

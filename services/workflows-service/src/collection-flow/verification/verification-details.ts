@@ -9,6 +9,7 @@ import {
   toReadValues,
 } from './checks/check-results';
 import { getConsent } from './consent';
+import { getImportedFrom } from './import/imported-verification';
 import { toReason } from './notifications/verification-notification';
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -135,6 +136,10 @@ const toAutomaticDecision = (identityChecks: unknown) => {
  *
  * The values are what the case holds now, whatever its status: only an approved verification
  * says they belong to the person who handed them in.
+ *
+ * A verification taken over from the provider that verified the person before names that
+ * provider and its reference in `importedFrom`. Its decision is the provider's: this service
+ * did not look at its photos, so its documents have no `checks`.
  */
 export const toVerificationDetails = (context: unknown) => {
   const identityChecks = getIdentityChecks(context);
@@ -165,6 +170,7 @@ export const toVerificationDetails = (context: unknown) => {
 
   return {
     consent: getConsent(context) ?? null,
+    importedFrom: getImportedFrom(context),
     // What was decided about photos that have been replaced since says nothing about these.
     automaticDecision: documents.every(document => document.checks)
       ? toAutomaticDecision(identityChecks)

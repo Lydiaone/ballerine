@@ -16,6 +16,8 @@ export const AuditAction = {
   DETAILS_READ: 'verification.details_read',
   /** The automatic checks settled the case, or left it to a reviewer. */
   DECIDED: 'verification.decided_automatically',
+  /** Taken over, decision included, from the provider that verified the person before. */
+  IMPORTED: 'verification.imported',
 } as const;
 
 export type TAuditAction = (typeof AuditAction)[keyof typeof AuditAction];

@@ -80,6 +80,18 @@ export const getPrivacyNoticeUrl = () => {
   }
 };
 
+/** What is read of a case to say where a verification stands. */
+const VERIFICATION_SELECT = {
+  id: true,
+  state: true,
+  context: true,
+  createdAt: true,
+  endUser: { select: { correlationId: true, email: true } },
+} satisfies Prisma.WorkflowRuntimeDataSelect;
+
+/** How many of one user's verifications a list holds: the newest. */
+export const USER_VERIFICATIONS_LIMIT = 50;
+
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
@@ -301,6 +313,36 @@ export class VerificationService {
       await this.findVerification(id, projectId, this.prismaService),
       projectId,
     );
+  }
+
+  /**
+   * Every verification of one of the product's users, the newest first, each as `get` gives it.
+   * For a product that kept the person's id and not the verification's, as after an import from
+   * an earlier provider. A user without one has an empty list: nothing says whether the person
+   * is known here under another workflow.
+   */
+  async listForUser(userId: string, projectId: TProjectId) {
+    // Without a project there is nothing to look in: an empty filter would look everywhere.
+    if (!projectId) return [];
+
+    const verifications = await this.prismaService.workflowRuntimeData.findMany({
+      where: {
+        projectId,
+        endUser: { correlationId: userId, projectId },
+        workflowDefinition: { name: KYC_LINK_WORKFLOW_NAME },
+      },
+      select: VERIFICATION_SELECT,
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      take: USER_VERIFICATIONS_LIMIT,
+    });
+    const summaries: Array<Awaited<ReturnType<VerificationService['toSummary']>>> = [];
+
+    // One after the other: a list is rarely longer than a few, and never a burst of queries.
+    for (const verification of verifications) {
+      summaries.push(await this.toSummary(verification, projectId));
+    }
+
+    return summaries;
   }
 
   /**
@@ -583,13 +625,7 @@ export class VerificationService {
 
     const verification = await transaction.workflowRuntimeData.findFirst({
       where: { id, projectId, workflowDefinition: { name: KYC_LINK_WORKFLOW_NAME } },
-      select: {
-        id: true,
-        state: true,
-        context: true,
-        createdAt: true,
-        endUser: { select: { correlationId: true, email: true } },
-      },
+      select: VERIFICATION_SELECT,
     });
 
     if (!verification) throw new NotFoundException('Verification not found');

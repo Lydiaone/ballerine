@@ -65,6 +65,17 @@ export class VerificationControllerExternal {
     return verification;
   }
 
+  @common.Get()
+  @UseCustomerAuthGuard()
+  @swagger.ApiOperation({
+    summary:
+      'The verifications of one of your users, the newest first, each as GET /:id gives it: its id, where it stands and when it was created. For a server that kept its own id of the person and not the id of the verification; one taken over from an earlier provider is in the list like any other. A user without a verification has an empty list. At most the newest 50.',
+  })
+  @swagger.ApiOkResponse({ description: 'The verifications of this user; none is an empty list.' })
+  async list(@common.Query() query: UserIdQueryDto, @CurrentProject() projectId: TProjectId) {
+    return await this.verificationService.listForUser(query.userId, projectId);
+  }
+
   @common.Get(':id')
   @UseCustomerAuthGuard()
   @swagger.ApiOkResponse({ description: 'The verification and where it stands.' })

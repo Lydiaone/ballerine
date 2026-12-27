@@ -16,6 +16,7 @@ describe('isOpenToApiKey', () => {
       '/api/v1/external/verifications',
       '/api/v1/external/verifications/',
       '/api/v1/external/verifications?projectId=p',
+      '/api/v1/external/verifications?userId=7f1c0d3e-5a1b-4c6d-8e9f-0a1b2c3d4e5f',
       '/api/v1/external/verifications/cmxit4mfd000bnqe8fofwsnv8',
       '/api/v1/external/verifications/cmxit4mfd000bnqe8fofwsnv8/link',
       '/api/v1/external/verifications/cmxit4mfd000bnqe8fofwsnv8/details',

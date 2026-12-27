@@ -30,7 +30,10 @@ const setup = () => {
       create: jest.fn().mockResolvedValue({ id: 'end-user-new' }),
       update: jest.fn().mockResolvedValue({}),
     },
-    workflowRuntimeData: { findFirst: jest.fn().mockResolvedValue(null) },
+    workflowRuntimeData: {
+      findFirst: jest.fn().mockResolvedValue(null),
+      findMany: jest.fn().mockResolvedValue([]),
+    },
     workflowRuntimeDataToken: {
       updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       findFirst: jest.fn().mockResolvedValue(null),
@@ -523,6 +526,106 @@ describe('VerificationService', () => {
       context.transaction.workflowRuntimeData.findFirst.mockResolvedValue(null);
 
       await expect(context.service.get(CASE_ID, PROJECT_ID)).rejects.toThrow(NotFoundException);
+    });
+  });
+
+  describe('listForUser', () => {
+    const stored = (id: string, state: string, createdAt: string, context: unknown = {}) => ({
+      id,
+      state,
+      context,
+      createdAt: new Date(createdAt),
+      endUser: { correlationId: 'user-42', email: 'anna@example.com' },
+    });
+
+    it("gives each of the user's verifications as a status request does, in the order found", async () => {
+      const context = setup();
+
+      context.transaction.workflowRuntimeData.findMany.mockResolvedValue([
+        stored('case-2', 'awaiting_capture', '2026-12-20T10:00:00.000Z'),
+        stored('case-1', 'approved', '2026-07-01T09:00:00.000Z', {
+          documents: [{ properties: { firstName: 'ANNA' } }],
+          metadata: { importedFrom: { provider: 'shufti', reference: 'ref-1' } },
+        }),
+      ]);
+
+      const verifications = await context.service.listForUser('user-42', PROJECT_ID);
+
+      expect(verifications).toEqual([
+        {
+          id: 'case-2',
+          userId: 'user-42',
+          status: 'pending',
+          createdAt: new Date('2026-12-20T10:00:00.000Z'),
+          submittedAt: null,
+          linkExpiresAt: null,
+        },
+        {
+          id: 'case-1',
+          userId: 'user-42',
+          status: 'approved',
+          createdAt: new Date('2026-07-01T09:00:00.000Z'),
+          submittedAt: null,
+          linkExpiresAt: null,
+        },
+      ]);
+      expect(JSON.stringify(verifications)).not.toContain('ANNA');
+      expect(JSON.stringify(verifications)).not.toContain('anna@example.com');
+    });
+
+    it('says what to photograph again for one that waits for new photos', async () => {
+      const context = setup();
+      const documents = [
+        {
+          id: 'passport~passport',
+          category: 'passport',
+          decision: { status: 'revision', revisionReason: 'Blurry image' },
+        },
+      ];
+
+      context.transaction.workflowRuntimeData.findMany.mockResolvedValue([
+        stored('case-3', 'revision', '2026-12-21T10:00:00.000Z', { documents }),
+      ]);
+
+      await expect(context.service.listForUser('user-42', PROJECT_ID)).resolves.toMatchObject([
+        {
+          id: 'case-3',
+          status: 'resubmission_requested',
+          retake: [{ document: 'passport', reason: 'Blurry image' }],
+        },
+      ]);
+    });
+
+    it('looks for the newest verifications of that user, in the project of the key only', async () => {
+      const context = setup();
+
+      await context.service.listForUser('user-42', PROJECT_ID);
+
+      expect(context.transaction.workflowRuntimeData.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            projectId: PROJECT_ID,
+            endUser: { correlationId: 'user-42', projectId: PROJECT_ID },
+            workflowDefinition: { name: 'kyc_link' },
+          },
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+          take: 50,
+        }),
+      );
+    });
+
+    it('gives an empty list for a user without a verification, and records nothing', async () => {
+      const context = setup();
+
+      await expect(context.service.listForUser('nobody', PROJECT_ID)).resolves.toEqual([]);
+      expect(context.auditService.record).not.toHaveBeenCalled();
+    });
+
+    it('looks nowhere without a project', async () => {
+      const context = setup();
+
+      await expect(context.service.listForUser('user-42', '' as never)).resolves.toEqual([]);
+      expect(context.transaction.workflowRuntimeData.findMany).not.toHaveBeenCalled();
     });
   });
 

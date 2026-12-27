@@ -6,7 +6,10 @@ import { VerificationControllerExternal } from './verification.controller.extern
 const PROJECT_ID = 'project-1';
 
 const setup = () => {
-  const verificationService = { getDetails: jest.fn().mockResolvedValue({ id: 'case-1' }) };
+  const verificationService = {
+    getDetails: jest.fn().mockResolvedValue({ id: 'case-1' }),
+    listForUser: jest.fn().mockResolvedValue([{ id: 'case-1' }]),
+  };
   const erasureService = {
     eraseVerification: jest.fn().mockResolvedValue(undefined),
     eraseUser: jest.fn().mockResolvedValue({ deleted: 1 }),
@@ -65,6 +68,17 @@ describe('VerificationControllerExternal', () => {
         controller.getDetails('case-1', PROJECT_ID, 'key-1', response as never),
       ).rejects.toBeInstanceOf(NotFoundException);
       expect(response.setHeader).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("a user's verifications", () => {
+    it('are looked up by the id the product has of the person, in the project of the key', async () => {
+      const { controller, verificationService } = setup();
+
+      await expect(controller.list({ userId: 'user-42' } as never, PROJECT_ID)).resolves.toEqual([
+        { id: 'case-1' },
+      ]);
+      expect(verificationService.listForUser).toHaveBeenCalledWith('user-42', PROJECT_ID);
     });
   });
 

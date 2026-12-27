@@ -292,7 +292,10 @@ which keys have ended.
 ## The person's data, for the product's server
 
 The status messages and `GET /external/verifications/{id}` say where a verification stands and
-nothing about the person. The product's server reads the rest with its API key:
+nothing about the person. `GET /external/verifications?userId=` gives the same for every
+verification of one of the product's users, the newest first and at most 50, for a server that
+kept its own id of the person and not the id of the verification; a user without one has an
+empty list. The product's server reads the rest with its API key:
 
 ```sh
 curl -H "Authorization: Bearer $API_KEY" https://api.example.com/api/v1/external/verifications/$ID/details
@@ -515,9 +518,11 @@ Terraform sets these up, and they email `alert_emails`:
 
 Logs stay on the droplet, rotated at 5 × 20 MB per container:
 `sudo -u deploy docker compose -p kyc logs -f backend`. The backend's log has no photos,
-passwords or tokens; it does have case and user ids. To keep logs longer, or to search them
-across releases, ship them to a log service. Choose one that may hold personal data under
-your contracts.
+passwords or tokens; it does have case and user ids. The proxy's log (`logs -f web`, and the
+log of a web server in front of it) holds each request's address, so the product's id of a
+person is in it for every request that names one (`GET` and `DELETE
+/external/verifications?userId=`). To keep logs longer, or to search them across releases, ship
+them to a log service. Choose one that may hold personal data under your contracts.
 
 ## Before going live
 
